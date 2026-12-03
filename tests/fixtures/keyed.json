@@ -1,0 +1,15 @@
+{
+  "ip": "2001:db8::15",
+  "location": {
+    "country": {"code": "EX", "name": "Example Country"},
+    "region": {"name": "Example Region"},
+    "continent": {"name": "Example Continent"},
+    "city": "Example City",
+    "in_eu": false
+  },
+  "connection": {"asn": 64496, "organization": "Example Network", "type": "isp"},
+  "company": {"type": "business"},
+  "time_zone": {"id": "Asia/Kolkata", "abbreviation": "IST", "offset": 19800},
+  "currency": {"code": "INR"},
+  "security": {"is_bogon": false, "is_tor_exit": true}
+}

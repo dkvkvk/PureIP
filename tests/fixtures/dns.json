@@ -1,0 +1,13 @@
+{
+  "query": "example.test",
+  "records": {
+    "A": [{"ip": "203.0.113.15", "info": {"cc": "EX", "org": "Example Network"}},
+          {"ip": "203.0.113.16"}, {"ip": "203.0.113.17"}],
+    "AAAA": [{"ip": "2001:db8::15"}],
+    "CNAME": [{"target": "target.example.test"}],
+    "MX": [{"priority": 10, "target": "mail.example.test"}],
+    "NS": [{"target": "ns.example.test"}],
+    "TXT": [{"value": "example text"}],
+    "PTR": [{"name": "edge.example.test"}]
+  }
+}

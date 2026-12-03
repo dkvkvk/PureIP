@@ -1,0 +1,15 @@
+{
+  "ip": "203.0.113.15",
+  "type": "IPv4",
+  "hostname": "edge.example",
+  "country": "Example Country",
+  "country_code": "EX",
+  "region": "Example Region",
+  "city": "Example City",
+  "latitude": 12.5,
+  "longitude": -4.5,
+  "timezone": "Etc/UTC",
+  "asn": 64496,
+  "org": "Example Network",
+  "security": {"vpn": false, "proxy": true, "tor": false, "hosting": false}
+}

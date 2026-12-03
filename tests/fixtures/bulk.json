@@ -1,0 +1,6 @@
+{
+  "results": {
+    "203.0.113.15": {"ip": "203.0.113.15"},
+    "2001:db8::15": {"error": {"code": "EXAMPLE_ERROR", "message": "Example lookup failed"}}
+  }
+}
