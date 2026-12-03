@@ -1,8 +1,11 @@
 import tkinter as tk
+from datetime import datetime
+from tkinter import filedialog
 
 from .. import __version__
 from ..api import ApiError, BULK_LIMIT, lookup_bulk, lookup_ip
 from ..config import add_history
+from ..export import bulk_rows_to_csv
 from ..formatting import clip
 from ..validate import parse_bulk_input
 from .geometry import screen_bounds
@@ -68,12 +71,13 @@ class Dialogs:
         cols.columnconfigure(0, weight=1)
 
         result = tk.Text(cols, bg=CARD, fg=FG, font=self.f_mono, relief="flat", bd=0,
-                         highlightthickness=0, wrap="none")
+                         highlightthickness=0, wrap="none", height=1)
         scroll = tk.Scrollbar(cols, command=result.yview, bg=CARD2, troughcolor=CARD, width=10)
         result.pack(side="left", fill="both", expand=True)
         scroll.pack(side="right", fill="y")
         result.configure(yscrollcommand=scroll.set, state="disabled")
         result.tag_configure("err", foreground=RED)
+        last_rows, last_invalid = [], []
 
         def show(lines):
             result.configure(state="normal")
@@ -83,9 +87,13 @@ class Dialogs:
             result.configure(state="disabled")
 
         def do_query():
+            nonlocal last_rows, last_invalid
             ips, invalid = parse_bulk_input(entry.get("1.0", "end"))
+            last_rows, last_invalid = [], []
+            export_status.configure(text="")
             invalid_rows = [("%-16s  不是合法 IP" % ip, "err") for ip in invalid]
             if not ips:
+                last_invalid = invalid
                 show(invalid_rows or [("请先输入 IP", "err")])
                 return
             if len(ips) > BULK_LIMIT:
@@ -97,12 +105,16 @@ class Dialogs:
             show([("查询中…", "")] + invalid_rows)
 
             def done(rows, error):
+                nonlocal last_rows, last_invalid
                 go.configure(state="normal", text="查询")
+                last_invalid = invalid
                 if error is not None:
                     message = str(error) if isinstance(error, ApiError) else "查询失败：%s" % error
+                    last_rows = [(ip, None, message) for ip in ips]
                     show([(message, "err")] + invalid_rows)
                     self.set_status("批量查询失败", RED)
                     return
+                last_rows = rows
                 show_bulk(rows, invalid_rows)
 
             run_background(self.root, win, lambda: lookup_bulk(ips, key), done)
@@ -130,12 +142,40 @@ class Dialogs:
                 self.set_status("批量查询完成 · %d 个 IP" % len(rows), GREEN)
                 self._save_history(history)
 
+        def export_csv():
+            def status(text, color=MUTED):
+                export_status.configure(text=text, fg=color)
+                self.set_status(text, color)
+
+            if not last_rows and not last_invalid:
+                status("没有可导出的结果", RED)
+                return
+            try:
+                path = filedialog.asksaveasfilename(
+                    parent=win, title="导出 CSV", defaultextension=".csv",
+                    initialfile=datetime.now().strftime("dkly-bulk-%Y%m%d-%H%M%S.csv"),
+                    filetypes=[("CSV 文件", "*.csv"), ("所有文件", "*.*")],
+                )
+                if not path:
+                    status("已取消导出")
+                    return
+                with open(path, "w", encoding="utf-8-sig", newline="") as output:
+                    output.write(bulk_rows_to_csv(last_rows, last_invalid))
+            except (OSError, tk.TclError):
+                status("CSV 导出失败", RED)
+            else:
+                status("CSV 导出成功", GREEN)
+
         btnbar = tk.Frame(win, bg=BG)
         btnbar.pack(fill="x", padx=16, pady=(6, 14))
         go = button(btnbar, "查询", do_query, bg=ACCENT, fg="#1a1200", font=self.f_ui_b, padx=18)
         go.pack(side="left")
         button(btnbar, "复制结果", lambda: self._clipboard(result.get("1.0", "end").strip()),
                bg=CARD2, fg=MUTED, font=self.f_ui).pack(side="left", padx=(8, 0))
+        button(btnbar, "导出 CSV", export_csv, bg=CARD2, fg=MUTED,
+               font=self.f_ui).pack(side="left", padx=(8, 0))
+        export_status = tk.Label(btnbar, bg=BG, fg=MUTED, font=self.f_tiny)
+        export_status.pack(side="right")
 
     def open_history(self):
         win = self._make_dialog("查询历史", (520, 400), (20, 20))
