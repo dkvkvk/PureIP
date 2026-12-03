@@ -1,6 +1,6 @@
 import unittest
 
-from dkly_ip.validate import clipboard_candidate, is_ip, looks_like_host, parse_bulk_input
+from dkly_ip.validate import clipboard_candidate, extract_ips, is_ip, looks_like_host, parse_bulk_input
 
 
 class ValidateTests(unittest.TestCase):
@@ -48,3 +48,20 @@ class ValidateTests(unittest.TestCase):
         addresses = ["192.0.2.%d" % n for n in range(1, 12)]
         self.assertEqual(parse_bulk_input(" ".join(addresses)), (addresses, []))
         self.assertEqual(parse_bulk_input(" \n"), ([], []))
+
+    def test_extract_ips_from_mixed_nginx_logs(self):
+        text = (
+            '192.0.2.10 - - [01/Dec/2026:12:34:56 +0000] "GET / HTTP/1.1" 200 42\n'
+            'upstream=http://[2001:db8::1]:443/ peer=198.51.100.5:8080, '
+            'forwarded=2001:0DB8:0:0:0:0:0:1, 2001:db8:0:1:0:0:0:2\n'
+            'duplicate=192.0.2.10 invalid=999.1.1.1, 1.2.3.4.5, 1.2.3.4:443:5, ab::12345 '
+            'mapped=[::ffff:203.0.113.9]:80 and loopback ::1.'
+        )
+        self.assertEqual(extract_ips(text), [
+            "192.0.2.10", "2001:db8::1", "198.51.100.5", "2001:db8:0:1:0:0:0:2",
+            "::ffff:203.0.113.9", "::1",
+        ])
+
+    def test_extract_ips_keeps_all_addresses_for_limit_validation(self):
+        addresses = ["192.0.2.%d" % n for n in range(1, 12)]
+        self.assertEqual(extract_ips(" | ".join(addresses)), addresses)

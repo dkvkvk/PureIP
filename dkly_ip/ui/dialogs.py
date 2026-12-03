@@ -7,7 +7,7 @@ from ..api import ApiError, BULK_LIMIT, lookup_bulk, lookup_ip
 from ..config import add_history
 from ..export import bulk_rows_to_csv
 from ..formatting import clip
-from ..validate import parse_bulk_input
+from ..validate import extract_ips, parse_bulk_input
 from .geometry import screen_bounds
 from .theme import ACCENT, BG, CARD, CARD2, DIM, FG, GREEN, LINE, MUTED, RED
 from .widgets import button, card, run_background, set_icon
@@ -66,6 +66,11 @@ class Dialogs:
         entry.pack(fill="x", padx=16, pady=10)
         entry.focus_set()
 
+        extract_mode = tk.BooleanVar(master=win, value=False)
+        tk.Checkbutton(win, text="从文本中提取 IP", variable=extract_mode, bg=BG, fg=FG,
+                       activebackground=BG, activeforeground=FG, selectcolor=CARD2,
+                       font=self.f_ui, highlightthickness=0).pack(anchor="w", padx=16, pady=(0, 6))
+
         cols = tk.Frame(win, bg=BG)
         cols.pack(fill="both", expand=True, padx=16)
         cols.columnconfigure(0, weight=1)
@@ -88,7 +93,9 @@ class Dialogs:
 
         def do_query():
             nonlocal last_rows, last_invalid
-            ips, invalid = parse_bulk_input(entry.get("1.0", "end"))
+            text = entry.get("1.0", "end")
+            extracting = extract_mode.get()
+            ips, invalid = (extract_ips(text), []) if extracting else parse_bulk_input(text)
             last_rows, last_invalid = [], []
             export_status.configure(text="")
             invalid_rows = [("%-16s  不是合法 IP" % ip, "err") for ip in invalid]
@@ -97,8 +104,9 @@ class Dialogs:
                 show(invalid_rows or [("请先输入 IP", "err")])
                 return
             if len(ips) > BULK_LIMIT:
-                text = "一次最多 %d 个 IP（当前 %d 个）" % (BULK_LIMIT, len(ips))
-                show([(text, "err")] + invalid_rows)
+                count = "共提取到 %d 个" if extracting else "当前 %d 个"
+                message = "一次最多 %d 个 IP（%s）" % (BULK_LIMIT, count % len(ips))
+                show([(message, "err")] + invalid_rows)
                 return
             key = self.cfg.get("api_key") or None
             go.configure(state="disabled", text="查询中…")

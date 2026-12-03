@@ -4,6 +4,9 @@ from typing import Optional
 from urllib.parse import urlsplit
 
 
+_IP_TOKEN = re.compile(r"(?<![\w.:])[0-9A-Fa-f:][0-9A-Fa-f:.]*(?![\w.:])")
+
+
 def is_ip(text):
     try:
         ipaddress.ip_address(text)
@@ -42,3 +45,22 @@ def parse_bulk_input(text):
         if part:
             (valid if is_ip(part) else invalid).append(part)
     return valid, invalid
+
+
+def extract_ips(text) -> list:
+    """从文本里提取合法 IP，保留每个地址第一次出现的写法。"""
+    addresses = {}
+    for match in _IP_TOKEN.finditer(text):
+        token = match.group().rstrip(".")
+        if "." in token and token.count(":") == 1:
+            host, port = token.split(":")
+            if port.isascii() and port.isdecimal():
+                token = host
+        if "." not in token and ":" not in token:
+            continue
+        try:
+            address = ipaddress.ip_address(token)
+        except ValueError:
+            continue
+        addresses.setdefault(address, token)
+    return list(addresses.values())
