@@ -9,6 +9,7 @@
 import ipaddress
 import json
 import os
+import re
 import sys
 import threading
 import time
@@ -410,6 +411,10 @@ class App(object):
         root.attributes("-topmost", self.topmost)
         geo = self.cfg.get("geometry") or "470x400+%d+%d" % (
             max(0, root.winfo_screenwidth() - 520), 120)
+        size = re.match(r"^(\d+)x(\d+)", geo)
+        self._expanded_height = int(size[2]) if size and int(size[2]) >= 200 else 400
+        if size and int(size[2]) < 200:
+            geo = "%sx400%s" % (size[1], geo[size.end():])
         root.geometry(geo)
         root.minsize(360, 34)
 
@@ -574,14 +579,19 @@ class App(object):
         self._save_geometry()
 
     def collapse(self, state=None):
-        self.collapsed = not self.collapsed if state is None else state
+        state = not self.collapsed if state is None else state
+        if state == self.collapsed:
+            return
+        self.root.update_idletasks()
+        self.collapsed = state
         if self.collapsed:
+            self._expanded_height = max(200, self.root.winfo_height())
             self.body.pack_forget()
             self.root.geometry("%dx34" % max(200, self.root.winfo_width()))
             self.btn_min.configure(text="▢")
         else:
             self.body.pack(fill="both", expand=True, padx=12, pady=(10, 10))
-            self.root.geometry("%dx400" % max(360, self.root.winfo_width()))
+            self.root.geometry("%dx%d" % (max(360, self.root.winfo_width()), self._expanded_height))
             self.btn_min.configure(text="—")
             self.entry.focus_set()
 
@@ -591,8 +601,10 @@ class App(object):
 
     def _save_geometry(self):
         try:
+            self.root.update_idletasks()
+            height = self._expanded_height if self.collapsed else self.root.winfo_height()
             self.cfg["geometry"] = "%dx%d+%d+%d" % (
-                self.root.winfo_width(), self.root.winfo_height(),
+                self.root.winfo_width(), height,
                 self.root.winfo_x(), self.root.winfo_y())
         except Exception:
             pass
@@ -863,6 +875,8 @@ class App(object):
                     self.root.after(0, lambda: show_bulk(rows))
                 except ApiError as exc:
                     self.root.after(0, lambda msg=str(exc): show(msg, "err"))
+                except Exception as exc:
+                    self.root.after(0, lambda msg=str(exc): show("查询失败：%s" % msg, "err"))
 
             threading.Thread(target=work, daemon=True).start()
 
@@ -931,13 +945,12 @@ class App(object):
                 return
             for item in self.history:
                 q = item.get("query")
-                kind = item.get("kind")
                 summary = _clip(item.get("summary") or "", 26)
                 at = item.get("at") or ""
                 rowf = tk.Frame(inner, bg=CARD)
                 rowf.pack(fill="x", padx=8, pady=2)
 
-                def make_cmd(qq=q):
+                def make_cmd(qq):
                     def cmd(e=None):
                         self.entry.delete(0, "end")
                         self.entry.insert(0, qq)
@@ -948,7 +961,7 @@ class App(object):
                 lbl = tk.Label(rowf, text="%s  ·  %s" % (q, summary), bg=CARD, fg=FG,
                                font=self.f_ui, anchor="w", cursor="hand2")
                 lbl.pack(side="left", fill="x", expand=True)
-                lbl.bind("<Button-1>", make_cmd(q, kind))
+                lbl.bind("<Button-1>", make_cmd(q))
                 tk.Label(rowf, text=at[5:], bg=CARD, fg=DIM, font=self.f_tiny).pack(side="right")
 
         rerender()
@@ -1138,8 +1151,6 @@ def main(argv):
         root.after(200, app.open_help)
     if "--bulk" in argv:
         root.after(200, app.open_bulk)
-    if "--history" in argv:
-        root.after(200, app.open_history)
     if "--history" in argv:
         root.after(200, app.open_history)
     if len(argv) > 1 and argv[1] and not argv[1].startswith("-"):
