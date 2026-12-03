@@ -435,6 +435,9 @@ class App(object):
         gear = tk.Label(foot, text="设置", bg=BG, fg=DIM, font=self.f_tiny, cursor="hand2")
         gear.pack(side="right", padx=(0, 12))
         gear.bind("<Button-1>", lambda e: self.open_settings())
+        helpbtn = tk.Label(foot, text="帮助", bg=BG, fg=DIM, font=self.f_tiny, cursor="hand2")
+        helpbtn.pack(side="right", padx=(0, 10))
+        helpbtn.bind("<Button-1>", lambda e: self.open_help())
 
         self.last_result = None
         self._update_mode_hint()
@@ -706,6 +709,58 @@ class App(object):
         else:
             self.set_status("就绪 · 免 key 模式（点「设置」填 key 解锁批量/完整字段）", DIM)
 
+    def open_help(self):
+        win = tk.Toplevel(self.root)
+        win.title("帮助")
+        win.configure(bg=BG)
+        win.attributes("-topmost", True)
+        win.geometry("520x480+%d+%d" % (self.root.winfo_x() + 20, self.root.winfo_y() + 30))
+        win.resizable(False, False)
+
+        tk.Label(win, text="dkly IP Terminal · 帮助", bg=BG, fg=ACCENT,
+                 font=self.f_big, anchor="w").pack(fill="x", padx=16, pady=(14, 8))
+
+        frame = tk.Frame(win, bg=CARD, highlightthickness=1, highlightbackground=LINE)
+        frame.pack(fill="both", expand=True, padx=16)
+        text = tk.Text(frame, bg=CARD, fg=FG, font=self.f_ui, relief="flat", bd=0,
+                       highlightthickness=0, wrap="word", padx=12, pady=10)
+        text.pack(fill="both", expand=True)
+        scroll = tk.Scrollbar(frame, command=text.yview, bg=CARD2, troughcolor=CARD,
+                              width=10)
+        scroll.pack(side="right", fill="y")
+        text.configure(yscrollcommand=scroll.set)
+
+        help_text = (
+            "【怎么查】\n"
+            "· 输入 IP（如 8.8.8.8）→ 地理位置卡片：国家/城市/ASN/ISP/时区 + VPN·代理·Tor·托管标记\n"
+            "· 输入域名（如 github.com）→ DNS 记录：A/AAAA/MX/NS/TXT 等\n"
+            "· 留空直接查询 → 查本机公网 IP\n"
+            "· 回车或点「查询」执行\n\n"
+            "【API Key】\n"
+            "· 点「设置」填入 dklyIPdatabase 的 key，解锁完整字段 + DNS 额度\n"
+            "· 免费注册：ipinfo.dkly.net/dashboard/register.php\n"
+            "· 不填 key 也能用（免 key 端点），key 只存在本机，不会上传\n\n"
+            "【窗口操作】\n"
+            "· 拖标题栏移动；双击标题或点 📌 切换置顶\n"
+            "· 点「—」或按 Esc 收起为标题条；点「✕」退出\n"
+            "· 「复制」把当前结果拷到剪贴板\n"
+            "· 查询历史会记住上次位置\n\n"
+            "【两种模式】\n"
+            "· 免 key：IP 基础字段 + DNS，够日常用\n"
+            "· 带 key：完整字段（货币 / EU / 公司类型 / 中继·威胁信号）\n\n"
+            "【数据来源】\n"
+            "dklyIPdatabase — 免费非商业 IP 地理位置 API\n"
+            "ipinfo.dkly.net  ·  版本 " + VERSION + "\n"
+        )
+        text.insert("1.0", help_text)
+        text.configure(state="disabled")
+
+        close = tk.Label(win, text="知道了", bg=ACCENT, fg="#1a1200", font=self.f_ui_b,
+                         padx=20, pady=5, cursor="hand2")
+        close.pack(pady=12)
+        close.bind("<Button-1>", lambda e: win.destroy())
+        win.bind("<Escape>", lambda e: win.destroy())
+
     def open_settings(self):
         win = tk.Toplevel(self.root)
         win.title("设置")
@@ -768,6 +823,8 @@ def main(argv):
     enable_dpi_awareness()
     root = tk.Tk()
     app = App(root)
+    if "--help-window" in argv:
+        root.after(200, app.open_help)
     if len(argv) > 1 and argv[1] and not argv[1].startswith("-"):
         app.entry.insert(0, argv[1])
         root.after(200, app.run_query)
