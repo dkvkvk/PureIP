@@ -37,6 +37,23 @@ jobs:
       - name: Build single-file exe
         run: python build.py
 
+      - name: Smoke test built exe
+        shell: pwsh
+        run: |
+          $exe = Resolve-Path dist/dkly-ip-terminal.exe
+          $log = Join-Path $env:APPDATA "dkly-ip-terminal\error.log"
+          if (Test-Path $log) { Remove-Item $log -Force }
+          $p = Start-Process -FilePath $exe -PassThru
+          Start-Sleep -Seconds 8
+          if (Test-Path $log) {
+            Get-Content $log -Tail 30
+            throw "exe wrote error.log - runtime failure"
+          }
+          $procs = Get-Process dkly-ip-terminal -ErrorAction SilentlyContinue
+          if (-not $procs) { throw "exe process not running after 8s" }
+          $procs | Stop-Process -Force
+          Write-Output "exe smoke test passed ($($procs.Count) process(es))"
+
       - name: Stage artifact
         shell: pwsh
         run: |

@@ -775,5 +775,19 @@ def main(argv):
     return 0
 
 
+def _fatal_hook(exc_type, exc, tb):
+    import traceback
+    try:
+        path = os.path.join(config_dir(), "error.log")
+        os.makedirs(config_dir(), exist_ok=True)
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write("\n--- %s ---\n" % time.strftime("%Y-%m-%d %H:%M:%S"))
+            traceback.print_exception(exc_type, exc, tb, file=fh)
+    except Exception:
+        pass
+    raise SystemExit(1)
+
+
 if __name__ == "__main__":
+    sys.excepthook = _fatal_hook
     sys.exit(main(sys.argv))
