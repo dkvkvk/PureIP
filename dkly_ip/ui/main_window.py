@@ -1,14 +1,15 @@
-import re
-import threading
 import tkinter as tk
 import urllib.parse
+from tkinter import messagebox
 
 from ..api import ApiError, HOST, lookup_dns, lookup_ip
 from ..config import add_history, load_config, load_history, save_config, save_history
-from ..formatting import copy_text, dns_lines, summarize
+from ..formatting import copy_text, dns_lines, format_tz_offset, summarize
 from ..validate import is_ip, looks_like_host
 from .dialogs import Dialogs
-from .theme import ACCENT, BG, BLUE, CARD, CARD2, DIM, FG, GREEN, LINE, MUTED, RED, make_font
+from .geometry import restored_geometry, screen_bounds
+from .theme import ACCENT, BG, BLUE, CARD, CARD2, DIM, FG, GREEN, LINE, MUTED, RED, font_factory
+from .widgets import run_background, set_icon
 
 
 CONN_LABEL = {
@@ -29,26 +30,28 @@ class App(Dialogs):
         self.collapsed = False
         self.topmost = bool(self.cfg.get("topmost", True))
         self._drag = (0, 0)
+        self._dialogs = {}
 
         root.title("dkly IP Terminal")
         root.overrideredirect(True)
         root.configure(bg=LINE)
         root.attributes("-topmost", self.topmost)
-        geo = self.cfg.get("geometry") or "470x400+%d+%d" % (
-            max(0, root.winfo_screenwidth() - 520), 120)
-        size = re.match(r"^(\d+)x(\d+)", geo)
-        self._expanded_height = int(size[2]) if size and int(size[2]) >= 200 else 400
-        if size and int(size[2]) < 200:
-            geo = "%sx400%s" % (size[1], geo[size.end():])
+        geo, self._expanded_height = restored_geometry(
+            self.cfg.get("geometry"),
+            (root.winfo_screenwidth(), root.winfo_screenheight()),
+            screen_bounds(root),
+        )
         root.geometry(geo)
         root.minsize(360, 34)
+        set_icon(root)
 
-        self.f_num = make_font(root, "Consolas", 15, "bold")
-        self.f_big = make_font(root, "Consolas", 13, "bold")
-        self.f_ui = make_font(root, "Microsoft YaHei UI", 9)
-        self.f_ui_b = make_font(root, "Microsoft YaHei UI", 9, "bold")
-        self.f_mono = make_font(root, "Consolas", 9)
-        self.f_tiny = make_font(root, "Consolas", 8)
+        make_font = font_factory(root)
+        self.f_num = make_font("Consolas", 15, "bold")
+        self.f_big = make_font("Consolas", 13, "bold")
+        self.f_ui = make_font("Microsoft YaHei UI", 9)
+        self.f_ui_b = make_font("Microsoft YaHei UI", 9, "bold")
+        self.f_mono = make_font("Consolas", 9)
+        self.f_tiny = make_font("Consolas", 8)
 
         self._build()
         root.bind("<Escape>", lambda e: self.collapse(True))
@@ -80,7 +83,7 @@ class App(Dialogs):
             widget.bind("<Double-Button-1>", lambda e: self.toggle_topmost())
 
         self.btn_close = self._bar_button(bar, "✕", self.quit, RED)
-        self.btn_min = self._bar_button(bar, "—", lambda: self.collapse(True), MUTED)
+        self.btn_min = self._bar_button(bar, "—", self.collapse, MUTED)
         self.btn_pin = self._bar_button(bar, "📌" if self.topmost else "📍", self.toggle_topmost,
                                         ACCENT if self.topmost else DIM)
 
@@ -189,9 +192,10 @@ class App(Dialogs):
     def toggle_topmost(self):
         self.topmost = not self.topmost
         self.root.attributes("-topmost", self.topmost)
+        for win in self._dialogs.values():
+            win.attributes("-topmost", self.topmost)
         self.btn_pin.configure(text="📌" if self.topmost else "📍",
                                fg=ACCENT if self.topmost else DIM)
-        self.cfg["topmost"] = self.topmost
         self._save_geometry()
 
     def collapse(self, state=None):
@@ -212,44 +216,61 @@ class App(Dialogs):
             self.entry.focus_set()
 
     def quit(self):
-        self._save_geometry()
+        if not self._save_geometry():
+            messagebox.showerror("配置保存失败", "本次窗口设置未能保存。", parent=self.root)
         self.root.destroy()
 
     def _save_geometry(self):
+        self.root.update_idletasks()
+        height = self._expanded_height if self.collapsed else self.root.winfo_height()
+        geometry = "%dx%d+%d+%d" % (
+            self.root.winfo_width(), height,
+            self.root.winfo_x(), self.root.winfo_y())
+        return self._save_config(dict(self.cfg, geometry=geometry, topmost=self.topmost))
+
+    def _save_config(self, cfg):
         try:
-            self.root.update_idletasks()
-            height = self._expanded_height if self.collapsed else self.root.winfo_height()
-            self.cfg["geometry"] = "%dx%d+%d+%d" % (
-                self.root.winfo_width(), height,
-                self.root.winfo_x(), self.root.winfo_y())
-        except Exception:
-            pass
-        save_config(self.cfg)
+            save_config(cfg)
+        except OSError:
+            self.set_status("配置保存失败", RED)
+            return False
+        self.cfg = cfg
+        return True
+
+    def _save_history(self, items):
+        try:
+            save_history(items)
+        except OSError:
+            self.set_status("历史保存失败", RED)
+            return False
+        self.history = items
+        return True
 
     # -------------------------------------------------- 查询
 
     def run_query(self):
         if self.busy:
+            self.set_status("上一个查询还没结束", ACCENT)
             return
         query = self.entry.get().strip()
+        key = self.cfg.get("api_key") or None
         self.busy = True
         self.set_status("查询中…", ACCENT)
         self.dot.configure(fg=ACCENT)
-        threading.Thread(target=self._worker, args=(query,), daemon=True).start()
 
-    def _worker(self, query):
-        key = self.cfg.get("api_key") or None
-        try:
+        def work():
             if query and not is_ip(query) and looks_like_host(query):
                 data = lookup_dns(query, key)
-                result = {"kind": "dns", "query": query, "data": data}
-            else:
-                result = {"kind": "ip", "query": query, "data": lookup_ip(query, key)}
-        except ApiError as exc:
-            result = {"kind": "error", "query": query, "error": str(exc), "code": exc.code}
-        except Exception as exc:
-            result = {"kind": "error", "query": query, "error": "未知错误：%s" % exc, "code": "UNKNOWN"}
-        self.root.after(0, lambda: self._render(result))
+                return {"kind": "dns", "query": query, "data": data}
+            return {"kind": "ip", "query": query, "data": lookup_ip(query, key)}
+
+        def done(result, error):
+            if error is not None:
+                code = error.code if isinstance(error, ApiError) else "UNKNOWN"
+                result = {"kind": "error", "query": query, "error": str(error), "code": code}
+            self._render(result)
+
+        run_background(self.root, self.root, work, done)
 
     def _render(self, result):
         self.busy = False
@@ -275,9 +296,7 @@ class App(Dialogs):
         # 记入历史（本机公网/私有查询也记查询串）
         q = (result.get("query") or "").strip()
         if q:
-            self.history = add_history(self.history, q, result["kind"],
-                                       summarize(result))
-            save_history(self.history)
+            self._save_history(add_history(self.history, q, result["kind"], summarize(result)))
 
     def _render_ip(self, result):
         info = result["data"]
@@ -330,8 +349,7 @@ class App(Dialogs):
         if info.get("tz_abbr"):
             tz.append(info["tz_abbr"])
         if info.get("tz_offset") is not None:
-            hours = info["tz_offset"] / 3600.0
-            tz.append("UTC%+.1f" % hours)
+            tz.append(format_tz_offset(info["tz_offset"]))
         if info.get("lat") is not None and info.get("lon") is not None:
             tz.append("%.4f, %.4f" % (info["lat"], info["lon"]))
         self.tz_label.configure(text=" · ".join(tz))
@@ -414,12 +432,10 @@ class App(Dialogs):
         if self.last_result:
             self._clipboard(copy_text(self.last_result))
 
-    def _clipboard(self, text, win=None):
+    def _clipboard(self, text):
         self.root.clipboard_clear()
         self.root.clipboard_append(text)
         self.set_status("已复制到剪贴板", GREEN)
-        if win:
-            self.set_status("已复制到剪贴板", GREEN)
 
     def _context_menu(self, event):
         """结果区右键菜单。"""
@@ -461,4 +477,4 @@ class App(Dialogs):
         if self.cfg.get("api_key"):
             self.set_status("就绪 · 已配置 API key（完整数据 + DNS 额度）", GREEN)
         else:
-            self.set_status("就绪 · 免 key 模式（点「设置」填 key 解锁批量/完整字段）", DIM)
+            self.set_status("就绪 · 免 key 模式", DIM)

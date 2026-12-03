@@ -1,6 +1,6 @@
 import unittest
 
-from dkly_ip.formatting import copy_text, dns_lines, summarize
+from dkly_ip.formatting import copy_text, dns_lines, format_tz_offset, summarize
 from fixture_data import fixture
 
 
@@ -32,3 +32,9 @@ class FormattingTests(unittest.TestCase):
         self.assertEqual(copy_text({"kind": "ip", "data": {
             "ip": "203.0.113.15", "type": "IPv4", "country": "EX", "asn": 64496,
         }}), "203.0.113.15 (IPv4)\nEX\nAS64496")
+
+    def test_time_zone_offsets(self):
+        for seconds, expected in ((0, "UTC+00:00"), (19800, "UTC+05:30"),
+                                  (-25200, "UTC-07:00"), (-1800, "UTC-00:30")):
+            with self.subTest(seconds=seconds):
+                self.assertEqual(format_tz_offset(seconds), expected)

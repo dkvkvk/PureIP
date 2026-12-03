@@ -1,6 +1,8 @@
 import json
 import os
+import tempfile
 import time
+from contextlib import suppress
 
 
 def config_dir():
@@ -12,44 +14,53 @@ def config_path():
     return os.path.join(config_dir(), "config.json")
 
 
-def load_config():
-    try:
-        with open(config_path(), "r", encoding="utf-8-sig") as fh:
-            data = json.load(fh)
-        return data if isinstance(data, dict) else {}
-    except Exception:
-        return {}
-
-
-def save_config(cfg):
-    try:
-        os.makedirs(config_dir(), exist_ok=True)
-        with open(config_path(), "w", encoding="utf-8") as fh:
-            json.dump(cfg, fh, ensure_ascii=False, indent=2)
-    except Exception:
-        pass
-
-
 def history_path():
     return os.path.join(config_dir(), "history.json")
 
 
-def load_history():
+def _read_json(path, default):
     try:
-        with open(history_path(), "r", encoding="utf-8-sig") as fh:
+        with open(path, "r", encoding="utf-8-sig") as fh:
             data = json.load(fh)
-        return data if isinstance(data, list) else []
-    except Exception:
-        return []
+    except (OSError, ValueError):
+        return default
+    return data if isinstance(data, type(default)) else default
+
+
+def _write_json(path, data):
+    directory = os.path.dirname(path)
+    os.makedirs(directory, exist_ok=True)
+    temp_path = None
+    try:
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=directory,
+                                         prefix=os.path.basename(path) + ".",
+                                         suffix=".tmp", delete=False) as fh:
+            temp_path = fh.name
+            json.dump(data, fh, ensure_ascii=False, indent=2)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(temp_path, path)
+    finally:
+        if temp_path is not None:
+            with suppress(OSError):
+                os.unlink(temp_path)
+
+
+def load_config():
+    return _read_json(config_path(), {})
+
+
+def save_config(cfg):
+    _write_json(config_path(), cfg)
+
+
+def load_history():
+    return [item for item in _read_json(history_path(), [])
+            if isinstance(item, dict) and isinstance(item.get("query"), str) and item["query"]]
 
 
 def save_history(items):
-    try:
-        os.makedirs(config_dir(), exist_ok=True)
-        with open(history_path(), "w", encoding="utf-8") as fh:
-            json.dump(items, fh, ensure_ascii=False, indent=2)
-    except Exception:
-        pass
+    _write_json(history_path(), items)
 
 
 def add_history(items, query, kind, summary):

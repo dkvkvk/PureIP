@@ -1,26 +1,61 @@
-import threading
 import tkinter as tk
 
 from .. import __version__
-from ..api import ApiError, lookup_bulk
-from ..config import add_history, save_config, save_history
+from ..api import ApiError, BULK_LIMIT, lookup_bulk, lookup_ip
+from ..config import add_history
 from ..formatting import clip
+from ..validate import parse_bulk_input
+from .geometry import screen_bounds
 from .theme import ACCENT, BG, CARD, CARD2, DIM, FG, GREEN, LINE, MUTED, RED
+from .widgets import button, card, run_background, set_icon
 
 
 class Dialogs:
-    def open_bulk(self):
-        win = tk.Toplevel(self.root)
-        win.title("批量查询")
-        win.configure(bg=BG)
-        win.attributes("-topmost", True)
-        win.geometry("600x500+%d+%d" % (self.root.winfo_x() - 60, self.root.winfo_y() + 20))
-        win.resizable(False, False)
+    def _make_dialog(self, title, size, offset):
+        existing = self._dialogs.get(title)
+        if existing is not None:
+            existing.deiconify()
+            existing.lift()
+            existing.focus_force()
+            return None
 
-        tk.Label(win, text="批量 IP 查询（最多 10 个）", bg=BG, fg=ACCENT,
+        win = tk.Toplevel(self.root)
+        self._dialogs[title] = win
+        win.title(title)
+        win.configure(bg=BG)
+        win.attributes("-topmost", self.topmost)
+        win.resizable(False, False)
+        set_icon(win)
+
+        def place():
+            if not win.winfo_exists():
+                return
+            self.root.update_idletasks()
+            left, top, right, bottom = screen_bounds(self.root)
+            width, height = size or (win.winfo_reqwidth(), win.winfo_reqheight())
+            x = max(left, min(self.root.winfo_x() + offset[0], right - width))
+            y = max(top, min(self.root.winfo_y() + offset[1], bottom - height))
+            dimensions = "%dx%d" % (width, height) if size else ""
+            win.geometry(dimensions + "+%d+%d" % (x, y))
+
+        def close(event):
+            if event.widget is win:
+                self._dialogs.pop(title, None)
+
+        self.root.after_idle(place)
+        win.bind("<Destroy>", close)
+        win.bind("<Escape>", lambda e: win.destroy())
+        return win
+
+    def open_bulk(self):
+        win = self._make_dialog("批量查询", (600, 500), (-60, 20))
+        if win is None:
+            return
+
+        tk.Label(win, text="批量 IP 查询（最多 %d 个）" % BULK_LIMIT, bg=BG, fg=ACCENT,
                  font=self.f_big, anchor="w").pack(fill="x", padx=16, pady=(14, 4))
-        tk.Label(win, text="每行一个 IP，或用空格 / 逗号分隔", bg=BG, fg=DIM,
-                 font=self.f_tiny, anchor="w").pack(fill="x", padx=16)
+        tk.Label(win, text="用换行、空格、逗号或分号分隔。免 key 模式逐个查询，较慢。",
+                 bg=BG, fg=DIM, font=self.f_tiny, anchor="w").pack(fill="x", padx=16)
 
         entry = tk.Text(win, bg=CARD2, fg=FG, insertbackground=ACCENT, relief="flat",
                         font=self.f_mono, height=4, highlightthickness=1,
@@ -38,86 +73,79 @@ class Dialogs:
         result.pack(side="left", fill="both", expand=True)
         scroll.pack(side="right", fill="y")
         result.configure(yscrollcommand=scroll.set, state="disabled")
-        result.tag_configure("head", foreground=ACCENT)
         result.tag_configure("err", foreground=RED)
 
-        def show(text, tag=None):
+        def show(lines):
             result.configure(state="normal")
             result.delete("1.0", "end")
-            if text:
-                result.insert("1.0", text, tag or "")
+            for text, tag in lines:
+                result.insert("end", text + "\n", tag)
             result.configure(state="disabled")
 
         def do_query():
-            raw = entry.get("1.0", "end").strip()
-            parts = [p for p in __import__("re").split(r"[\s,;]+", raw) if p]
-            if not parts:
-                show("请先输入 IP", "err")
+            ips, invalid = parse_bulk_input(entry.get("1.0", "end"))
+            invalid_rows = [("%-16s  不是合法 IP" % ip, "err") for ip in invalid]
+            if not ips:
+                show(invalid_rows or [("请先输入 IP", "err")])
                 return
-            if len(parts) > 10:
-                show("一次最多 10 个 IP（当前 %d 个）" % len(parts), "err")
+            if len(ips) > BULK_LIMIT:
+                text = "一次最多 %d 个 IP（当前 %d 个）" % (BULK_LIMIT, len(ips))
+                show([(text, "err")] + invalid_rows)
                 return
-            show("查询中…")
-            win.update_idletasks()
+            key = self.cfg.get("api_key") or None
+            go.configure(state="disabled", text="查询中…")
+            show([("查询中…", "")] + invalid_rows)
 
-            def work():
-                try:
-                    rows = lookup_bulk(parts, self.cfg.get("api_key") or None)
-                    self.root.after(0, lambda: show_bulk(rows))
-                except ApiError as exc:
-                    self.root.after(0, lambda msg=str(exc): show(msg, "err"))
-                except Exception as exc:
-                    self.root.after(0, lambda msg=str(exc): show("查询失败：%s" % msg, "err"))
+            def done(rows, error):
+                go.configure(state="normal", text="查询")
+                if error is not None:
+                    message = str(error) if isinstance(error, ApiError) else "查询失败：%s" % error
+                    show([(message, "err")] + invalid_rows)
+                    self.set_status("批量查询失败", RED)
+                    return
+                show_bulk(rows, invalid_rows)
 
-            threading.Thread(target=work, daemon=True).start()
+            run_background(self.root, win, lambda: lookup_bulk(ips, key), done)
 
-        def show_bulk(rows):
+        def show_bulk(rows, invalid_rows):
             lines = []
-            for ip, info, err in rows:
-                if err:
-                    lines.append("%-16s  ERROR: %s" % (ip, clip(err, 40)))
-                else:
-                    place = " / ".join(x for x in (info.get("cc"), info.get("city")) if x) or "?"
-                    org = clip(info.get("org") or "?", 24)
-                    asn = "AS%s" % info["asn"] if info.get("asn") else "-"
-                    sec = info.get("sec") or {}
-                    flags = []
-                    for label, key in (("VPN", "vpn"), ("代理", "proxy"), ("Tor", "tor")):
-                        if sec.get(key):
-                            flags.append(label)
-                    tag = (" [" + ",".join(flags) + "]") if flags else ""
-                    lines.append("%-16s  %-14s  %-24s  %-9s%s" % (ip, place, org, asn, tag))
-                    # 逐个加入历史
-                    self.history = add_history(self.history, ip, "ip", place)
-            show("\n".join(lines) or "无结果")
-            save_history(self.history)
-            self.set_status("批量查询完成 · %d 个 IP" % len(rows), GREEN)
+            history = self.history
+            for ip, info, error in rows:
+                if error is not None:
+                    lines.append(("%-16s  ERROR: %s" % (ip, error), "err"))
+                    continue
+                place = " / ".join(x for x in (info.get("cc"), info.get("city")) if x) or "?"
+                org = clip(info.get("org") or "?", 24)
+                asn = "AS%s" % info["asn"] if info.get("asn") else "-"
+                sec = info.get("sec") or {}
+                flags = [label for label, key in (("VPN", "vpn"), ("代理", "proxy"), ("Tor", "tor"))
+                         if sec.get(key)]
+                tag = (" [" + ",".join(flags) + "]") if flags else ""
+                lines.append(("%-16s  %-14s  %-24s  %-9s%s" % (ip, place, org, asn, tag), ""))
+                history = add_history(history, ip, "ip", place)
+            show(lines + invalid_rows or [("无结果", "")])
+            if history is self.history:
+                self.set_status("批量查询失败", RED)
+            else:
+                self.set_status("批量查询完成 · %d 个 IP" % len(rows), GREEN)
+                self._save_history(history)
 
         btnbar = tk.Frame(win, bg=BG)
         btnbar.pack(fill="x", padx=16, pady=(6, 14))
-        go = tk.Label(btnbar, text="查询", bg=ACCENT, fg="#1a1200", font=self.f_ui_b,
-                      padx=18, pady=5, cursor="hand2")
+        go = button(btnbar, "查询", do_query, bg=ACCENT, fg="#1a1200", font=self.f_ui_b, padx=18)
         go.pack(side="left")
-        go.bind("<Button-1>", lambda e: do_query())
-        cp = tk.Label(btnbar, text="复制结果", bg=CARD2, fg=MUTED, font=self.f_ui,
-                      padx=12, pady=5, cursor="hand2")
-        cp.pack(side="left", padx=(8, 0))
-        cp.bind("<Button-1>", lambda e: self._clipboard(result.get("1.0", "end").strip(), win))
-        win.bind("<Escape>", lambda e: win.destroy())
+        button(btnbar, "复制结果", lambda: self._clipboard(result.get("1.0", "end").strip()),
+               bg=CARD2, fg=MUTED, font=self.f_ui).pack(side="left", padx=(8, 0))
 
     def open_history(self):
-        win = tk.Toplevel(self.root)
-        win.title("查询历史")
-        win.configure(bg=BG)
-        win.attributes("-topmost", True)
-        win.geometry("520x400+%d+%d" % (self.root.winfo_x() + 20, self.root.winfo_y() + 20))
-        win.resizable(False, False)
+        win = self._make_dialog("查询历史", (520, 400), (20, 20))
+        if win is None:
+            return
 
         tk.Label(win, text="最近查询（点一条重新查询）", bg=BG, fg=ACCENT,
                  font=self.f_big, anchor="w").pack(fill="x", padx=16, pady=(14, 8))
 
-        frame = tk.Frame(win, bg=CARD, highlightthickness=1, highlightbackground=LINE)
-        frame.pack(fill="both", expand=True, padx=16)
+        frame = card(win)
         canvas = tk.Canvas(frame, bg=CARD, highlightthickness=0)
         scroll = tk.Scrollbar(frame, command=canvas.yview, bg=CARD2, troughcolor=CARD, width=10)
         canvas.pack(side="left", fill="both", expand=True)
@@ -143,6 +171,7 @@ class Dialogs:
 
                 def make_cmd(qq):
                     def cmd(e=None):
+                        self.collapse(False)
                         self.entry.delete(0, "end")
                         self.entry.insert(0, qq)
                         self.run_query()
@@ -160,29 +189,25 @@ class Dialogs:
         btnbar.pack(fill="x", padx=16, pady=12)
 
         def clear():
-            self.history = []
-            save_history(self.history)
-            rerender()
+            if self._save_history([]):
+                rerender()
+                notice.configure(text="")
+            else:
+                notice.configure(text="历史保存失败")
 
-        clr = tk.Label(btnbar, text="清空历史", bg=CARD2, fg=RED, font=self.f_ui,
-                       padx=12, pady=5, cursor="hand2")
-        clr.pack(side="right")
-        clr.bind("<Button-1>", lambda e: clear())
-        win.bind("<Escape>", lambda e: win.destroy())
+        notice = tk.Label(btnbar, bg=BG, fg=RED, font=self.f_ui)
+        notice.pack(side="left")
+        button(btnbar, "清空历史", clear, bg=CARD2, fg=RED, font=self.f_ui).pack(side="right")
 
     def open_help(self):
-        win = tk.Toplevel(self.root)
-        win.title("帮助")
-        win.configure(bg=BG)
-        win.attributes("-topmost", True)
-        win.geometry("520x560+%d+%d" % (self.root.winfo_x() + 20, self.root.winfo_y() + 30))
-        win.resizable(False, False)
+        win = self._make_dialog("帮助", (520, 560), (20, 30))
+        if win is None:
+            return
 
         tk.Label(win, text="dkly IP Terminal · 帮助", bg=BG, fg=ACCENT,
                  font=self.f_big, anchor="w").pack(fill="x", padx=16, pady=(14, 8))
 
-        frame = tk.Frame(win, bg=CARD, highlightthickness=1, highlightbackground=LINE)
-        frame.pack(fill="both", expand=True, padx=16)
+        frame = card(win)
         text = tk.Text(frame, bg=CARD, fg=FG, font=self.f_ui, relief="flat", bd=0,
                        highlightthickness=0, wrap="word", padx=12, pady=10)
         text.pack(fill="both", expand=True)
@@ -221,19 +246,13 @@ class Dialogs:
         text.insert("1.0", help_text)
         text.configure(state="disabled")
 
-        close = tk.Label(win, text="知道了", bg=ACCENT, fg="#1a1200", font=self.f_ui_b,
-                         padx=20, pady=5, cursor="hand2")
-        close.pack(pady=12)
-        close.bind("<Button-1>", lambda e: win.destroy())
-        win.bind("<Escape>", lambda e: win.destroy())
+        button(win, "知道了", win.destroy, bg=ACCENT, fg="#1a1200",
+               font=self.f_ui_b, padx=20).pack(pady=12)
 
     def open_settings(self):
-        win = tk.Toplevel(self.root)
-        win.title("设置")
-        win.configure(bg=BG)
-        win.attributes("-topmost", True)
-        win.geometry("+%d+%d" % (self.root.winfo_x() + 40, self.root.winfo_y() + 60))
-        win.resizable(False, False)
+        win = self._make_dialog("设置", None, (40, 60))
+        if win is None:
+            return
 
         tk.Label(win, text="dklyIPdatabase API Key", bg=BG, fg=FG, font=self.f_ui_b,
                  anchor="w").pack(fill="x", padx=16, pady=(14, 2))
@@ -247,20 +266,42 @@ class Dialogs:
         entry.insert(0, self.cfg.get("api_key") or "")
         entry.focus_set()
 
+        notice = tk.Label(win, bg=BG, font=self.f_ui, anchor="w")
+        notice.pack(fill="x", padx=16, pady=(0, 6))
+
         def save():
-            self.cfg["api_key"] = entry.get().strip()
-            save_config(self.cfg)
-            self._update_mode_hint()
-            win.destroy()
+            if self._save_config(dict(self.cfg, api_key=entry.get().strip())):
+                self._update_mode_hint()
+                win.destroy()
+            else:
+                notice.configure(text="配置保存失败", fg=RED)
+
+        def test_key():
+            key = entry.get().strip()
+            if not key:
+                notice.configure(text="请先输入 API key", fg=RED)
+                return
+            test.configure(state="disabled")
+            notice.configure(text="正在测试…", fg=ACCENT)
+
+            def done(_result, error):
+                test.configure(state="normal")
+                if entry.get().strip() != key:
+                    notice.configure(text="API key 已更改，请重新测试", fg=MUTED)
+                elif error is None:
+                    notice.configure(text="key 有效", fg=GREEN)
+                else:
+                    code = error.code if isinstance(error, ApiError) else "UNKNOWN"
+                    notice.configure(text="测试失败 · %s" % code, fg=RED)
+
+            run_background(self.root, win, lambda: lookup_ip("8.8.8.8", key), done)
 
         buttons = tk.Frame(win, bg=BG)
         buttons.pack(fill="x", padx=16, pady=(0, 14))
-        tk.Label(buttons, text="保存", bg=ACCENT, fg="#1a1200", font=self.f_ui_b, padx=16,
-                 pady=5, cursor="hand2").pack(side="right")
-        buttons.winfo_children()[0].bind("<Button-1>", lambda e: save())
-        cancel = tk.Label(buttons, text="取消", bg=CARD2, fg=MUTED, font=self.f_ui, padx=14,
-                          pady=5, cursor="hand2")
-        cancel.pack(side="right", padx=(0, 8))
-        cancel.bind("<Button-1>", lambda e: win.destroy())
+        test = button(buttons, "测试", test_key, bg=CARD2, fg=FG, font=self.f_ui)
+        test.pack(side="left")
+        button(buttons, "保存", save, bg=ACCENT, fg="#1a1200", font=self.f_ui_b,
+               padx=16).pack(side="right")
+        button(buttons, "取消", win.destroy, bg=CARD2, fg=MUTED,
+               font=self.f_ui).pack(side="right", padx=(0, 8))
         entry.bind("<Return>", lambda e: save())
-        win.bind("<Escape>", lambda e: win.destroy())

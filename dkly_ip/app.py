@@ -8,6 +8,9 @@ from .selftest import selftest
 from .ui.main_window import App
 
 
+MAX_LOG_BYTES = 256 * 1024
+
+
 def enable_dpi_awareness():
     if os.name != "nt":
         return
@@ -49,6 +52,8 @@ def _fatal_hook(exc_type, exc, tb):
     try:
         path = os.path.join(config_dir(), "error.log")
         os.makedirs(config_dir(), exist_ok=True)
+        if os.path.exists(path) and os.path.getsize(path) >= MAX_LOG_BYTES:
+            os.replace(path, path + ".1")
         with open(path, "a", encoding="utf-8") as fh:
             fh.write("\n--- %s ---\n" % time.strftime("%Y-%m-%d %H:%M:%S"))
             traceback.print_exception(exc_type, exc, tb, file=fh)

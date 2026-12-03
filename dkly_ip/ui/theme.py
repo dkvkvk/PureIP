@@ -14,11 +14,15 @@ RED = "#f85149"
 BLUE = "#58a6ff"
 
 
-def make_font(root, family, size, weight="normal"):
+def font_factory(root):
     try:
         families = set(tkfont.families(root))
     except Exception:
         families = set()
-    if family not in families:
-        family = "Segoe UI" if family != "Consolas" else "Courier New"
-    return tkfont.Font(family=family, size=size, weight=weight)
+
+    def make_font(family, size, weight="normal"):
+        if family not in families:
+            family = "Segoe UI" if family != "Consolas" else "Courier New"
+        return tkfont.Font(root=root, family=family, size=size, weight=weight)
+
+    return make_font

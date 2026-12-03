@@ -1,4 +1,6 @@
+import http.client
 import json
+import socket
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -12,50 +14,84 @@ HOST = "https://ipinfo.dkly.net"
 API = HOST + "/api"
 UA = "dkly-ip-terminal/" + __version__
 TIMEOUT = 12
+BULK_LIMIT = 10
 
 
 class ApiError(Exception):
     def __init__(self, message, code=""):
-        Exception.__init__(self, message)
+        super().__init__(message)
         self.code = code
 
 
-def http_json(url, api_key=None):
+def _response_error(body, message, code):
+    if isinstance(body, list):
+        body = body[0] if body else None
+    if isinstance(body, dict):
+        error = body.get("error")
+        if isinstance(error, dict):
+            body = error
+        message = body.get("message") or (error if isinstance(error, str) else None) or message
+        code = body.get("code") or code
+    elif isinstance(body, str) and body.strip():
+        message = " ".join(body.split())[:160]
+    return ApiError(str(message or code), str(code))
+
+
+def _request(method, url, body=None, key=None):
     headers = {"User-Agent": UA, "Accept": "application/json"}
-    if api_key:
-        headers["X-API-Key"] = api_key
-    req = urllib.request.Request(url, headers=headers)
+    if key:
+        headers["X-API-Key"] = key
+    encoded = None
+    if body is not None:
+        encoded = json.dumps(body).encode("utf-8")
+        headers["Content-Type"] = "application/json"
+    request = urllib.request.Request(url, data=encoded, headers=headers, method=method)
     try:
-        with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:
-            raw = resp.read().decode("utf-8", "replace")
+        with urllib.request.urlopen(request, timeout=TIMEOUT) as response:
+            raw = response.read().decode("utf-8", "replace")
     except urllib.error.HTTPError as exc:
-        raw = exc.read().decode("utf-8", "replace")
+        with exc:
+            try:
+                raw = exc.read().decode("utf-8", "replace")
+            except (OSError, http.client.HTTPException):
+                raw = ""
         try:
-            body = json.loads(raw)
-        except Exception:
-            raise ApiError("HTTP %s" % exc.code, "HTTP_%s" % exc.code)
-        err = body.get("error") if isinstance(body.get("error"), dict) else body
-        raise ApiError(err.get("message") or ("HTTP %s" % exc.code), err.get("code", ""))
+            error = json.loads(raw)
+        except ValueError:
+            error = raw
+        raise _response_error(error, "HTTP %s" % exc.code, "HTTP_%s" % exc.code) from exc
     except urllib.error.URLError as exc:
-        raise ApiError("网络不通：%s" % (exc.reason,), "NETWORK")
-    except Exception as exc:
-        raise ApiError("请求失败：%s" % (exc,), "NETWORK")
+        if isinstance(exc.reason, socket.timeout):
+            raise ApiError("请求超时", "TIMEOUT") from exc
+        raise ApiError("网络不通：%s" % (exc.reason,), "NETWORK") from exc
+    except socket.timeout as exc:
+        raise ApiError("请求超时", "TIMEOUT") from exc
+    except (OSError, http.client.HTTPException) as exc:
+        raise ApiError("网络不通：%s" % exc, "NETWORK") from exc
+
     try:
-        return json.loads(raw)
-    except Exception:
-        raise ApiError("返回不是 JSON（可能被拦截）", "BAD_RESPONSE")
+        result = json.loads(raw)
+    except ValueError as exc:
+        raise ApiError("返回不是 JSON（可能被拦截）", "BAD_RESPONSE") from exc
+    if not isinstance(result, dict):
+        raise ApiError("服务器返回的数据格式异常", "BAD_RESPONSE")
+    if result.get("error"):
+        raise _response_error(result, "查询失败", "API_ERROR")
+    return result
 
 
 def lookup_ip(query, api_key=None):
     query = (query or "").strip()
+    if query and not is_ip(query):
+        raise ApiError("不是合法 IP：%s" % query, "INVALID_IP")
     if api_key:
         url = API + "/" + ("?ip=" + urllib.parse.quote(query) if query else "")
-        return norm_keyed(http_json(url, api_key))
-    if not query:
-        return norm_keyless(http_json(HOST + "/json"))
-    if not is_ip(query):
-        raise ApiError("不是合法 IP：%s" % query, "INVALID_IP")
-    return norm_keyless(http_json(HOST + "/" + urllib.parse.quote(query) + "/json"))
+        result = _request("GET", url, key=api_key)
+        if not result.get("ip"):
+            raise ApiError("服务器返回的数据缺少 IP", "BAD_RESPONSE")
+        return norm_keyed(result)
+    url = HOST + ("/" + urllib.parse.quote(query) if query else "") + "/json"
+    return norm_keyless(_request("GET", url))
 
 
 def lookup_dns(query, api_key=None):
@@ -63,60 +99,51 @@ def lookup_dns(query, api_key=None):
     if not query:
         raise ApiError("DNS 查询需要一个域名或 IP", "INVALID_QUERY")
     if api_key:
-        return http_json(API + "/dns?q=" + urllib.parse.quote(query), api_key)
-    return http_json(HOST + "/dns/" + urllib.parse.quote(query) + ".json")
+        return _request("GET", API + "/dns?q=" + urllib.parse.quote(query), key=api_key)
+    return _request("GET", HOST + "/dns/" + urllib.parse.quote(query) + ".json")
 
 
 def lookup_bulk(queries, api_key=None):
-    """批量查询。带 key 走 /api/bulk（一次最多 10 个）；免 key 逐个查。
-    返回 [(ip, info_or_None, error_or_None), ...]。"""
-    ips = []
-    seen = set()
-    for q in queries:
-        q = (q or "").strip()
-        if q and q not in seen:
-            seen.add(q)
-            ips.append(q)
+    """批量查询。带 key 发送一次请求，免 key 逐个查。"""
+    ips = list(dict.fromkeys(q.strip() for q in queries if q and q.strip()))
     if not ips:
         raise ApiError("没有可查询的 IP", "NO_IPS")
-    if len(ips) > 10:
-        raise ApiError("一次最多 10 个 IP（当前 %d 个）" % len(ips), "TOO_MANY")
+    if len(ips) > BULK_LIMIT:
+        raise ApiError("一次最多 %d 个 IP（当前 %d 个）" % (BULK_LIMIT, len(ips)), "TOO_MANY")
 
-    results = []
-    if api_key:
-        body = json.dumps({"ips": ips}).encode("utf-8")
-        req = urllib.request.Request(API + "/bulk", data=body, method="POST",
-                                     headers={"User-Agent": UA, "Accept": "application/json",
-                                              "Content-Type": "application/json",
-                                              "X-API-Key": api_key})
-        try:
-            with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:
-                raw = resp.read().decode("utf-8", "replace")
-            data = json.loads(raw)
-            by_ip = data.get("results") or {}
-            for ip in ips:
-                item = by_ip.get(ip) or {}
-                if item.get("error"):
-                    results.append((ip, None, item["error"].get("message") or item["error"].get("code")))
-                else:
-                    results.append((ip, norm_keyed(item), None))
-            return results
-        except urllib.error.HTTPError as exc:
-            raw = exc.read().decode("utf-8", "replace")
-            try:
-                err = json.loads(raw).get("error") or json.loads(raw)
-                raise ApiError(err.get("message") or str(exc.code), err.get("code", ""))
-            except ApiError:
-                raise
-            except Exception:
-                raise ApiError("HTTP %s" % exc.code, "HTTP_%s" % exc.code)
-        except urllib.error.URLError as exc:
-            raise ApiError("网络不通：%s" % (exc.reason,), "NETWORK")
-
-    # 免 key：逐个查，逐个归一化
+    valid = []
+    results = {}
     for ip in ips:
-        try:
-            results.append((ip, lookup_ip(ip, None), None))
-        except ApiError as exc:
-            results.append((ip, None, str(exc)))
-    return results
+        if is_ip(ip):
+            valid.append(ip)
+        else:
+            results[ip] = (ip, None, "不是合法 IP")
+    if api_key and valid:
+        data = _request("POST", API + "/bulk", body={"ips": valid}, key=api_key)
+        by_ip = data.get("results")
+        if not isinstance(by_ip, dict):
+            raise ApiError("服务器返回的批量结果格式异常", "BAD_RESPONSE")
+        for ip in valid:
+            item = by_ip.get(ip)
+            if not isinstance(item, dict) or not item:
+                results[ip] = (ip, None, "服务器未返回该 IP 的有效结果")
+            elif item.get("error"):
+                err = _response_error(item, None, "API_ERROR")
+                results[ip] = (ip, None, str(err))
+            else:
+                info = norm_keyed(item)
+                info["ip"] = info["ip"] or ip
+                results[ip] = (ip, info, None)
+    else:
+        network_error = None
+        for ip in valid:
+            if network_error:
+                results[ip] = (ip, None, network_error)
+                continue
+            try:
+                results[ip] = (ip, lookup_ip(ip), None)
+            except ApiError as exc:
+                results[ip] = (ip, None, str(exc))
+                if exc.code in ("NETWORK", "TIMEOUT"):
+                    network_error = str(exc)
+    return [results[ip] for ip in ips]

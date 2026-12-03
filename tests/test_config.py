@@ -39,6 +39,14 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(config.load_config(), {"custom_field": "中文"})
         self.assertEqual(config.load_history(), [{"query": "2001:db8::1", "kind": "ip"}])
 
+    def test_failed_replace_keeps_previous_file_and_removes_temp_file(self):
+        config.save_config({"topmost": True})
+        with patch("dkly_ip.config.os.replace", side_effect=PermissionError):
+            with self.assertRaises(PermissionError):
+                config.save_config({"topmost": False})
+        self.assertEqual(config.load_config(), {"topmost": True})
+        self.assertEqual(list(self.path.parent.iterdir()), [self.path])
+
     def test_history_deduplication_latest_first_and_limit(self):
         items = []
         for n in range(55):

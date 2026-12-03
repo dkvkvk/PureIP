@@ -62,3 +62,10 @@ def copy_text(result):
             info.get("tz") or "",
         ])
     return text.strip()
+
+
+def format_tz_offset(seconds):
+    minutes = int(abs(seconds) // 60)
+    hours, minutes = divmod(minutes, 60)
+    sign = "-" if seconds < 0 else "+"
+    return "UTC%s%02d:%02d" % (sign, hours, minutes)
