@@ -63,6 +63,13 @@ def save_history(items):
     _write_json(history_path(), items)
 
 
+def filter_history(items, keyword) -> list:
+    """按查询内容或摘要过滤历史，保留原有顺序。"""
+    term = keyword.strip().casefold()
+    return [item for item in items if term in item["query"].casefold()
+            or term in str(item.get("summary") or "").casefold()]
+
+
 def add_history(items, query, kind, summary):
     """加入一条历史（去重、最新在前、最多 50 条）。"""
     query = (query or "").strip()

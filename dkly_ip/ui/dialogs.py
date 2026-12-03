@@ -4,7 +4,7 @@ from tkinter import filedialog
 
 from .. import __version__
 from ..api import ApiError, BULK_LIMIT, lookup_bulk, lookup_ip
-from ..config import add_history
+from ..config import add_history, filter_history
 from ..export import bulk_rows_to_csv
 from ..formatting import clip
 from ..validate import extract_ips, parse_bulk_input
@@ -193,8 +193,17 @@ class Dialogs:
         tk.Label(win, text="最近查询（点一条重新查询）", bg=BG, fg=ACCENT,
                  font=self.f_big, anchor="w").pack(fill="x", padx=16, pady=(14, 8))
 
+        search = tk.Frame(win, bg=BG)
+        search.pack(fill="x", padx=16, pady=(0, 8))
+        tk.Label(search, text="搜索历史", bg=BG, fg=MUTED, font=self.f_ui).pack(side="left")
+        keyword = tk.StringVar(master=win)
+        filter_entry = tk.Entry(search, textvariable=keyword, bg=CARD2, fg=FG,
+                                insertbackground=ACCENT, relief="flat", font=self.f_ui,
+                                highlightthickness=1, highlightbackground=LINE)
+        filter_entry.pack(side="left", fill="x", expand=True, padx=(8, 0), ipady=3)
+
         frame = card(win)
-        canvas = tk.Canvas(frame, bg=CARD, highlightthickness=0)
+        canvas = tk.Canvas(frame, bg=CARD, highlightthickness=0, height=1)
         scroll = tk.Scrollbar(frame, command=canvas.yview, bg=CARD2, troughcolor=CARD, width=10)
         canvas.pack(side="left", fill="both", expand=True)
         scroll.pack(side="right", fill="y")
@@ -206,11 +215,14 @@ class Dialogs:
         def rerender():
             for c in inner.winfo_children():
                 c.destroy()
-            if not self.history:
-                tk.Label(inner, text="（暂无历史，查一个 IP 试试）", bg=CARD, fg=DIM,
+            items = filter_history(self.history, keyword.get())
+            canvas.yview_moveto(0)
+            if not items:
+                message = "（没有匹配的历史）" if self.history else "（暂无历史，查一个 IP 试试）"
+                tk.Label(inner, text=message, bg=CARD, fg=DIM,
                          font=self.f_ui, anchor="w").pack(fill="x", padx=12, pady=12)
                 return
-            for item in self.history:
+            for item in items:
                 q = item.get("query")
                 summary = clip(item.get("summary") or "", 26)
                 at = item.get("at") or ""
@@ -232,13 +244,15 @@ class Dialogs:
                 lbl.bind("<Button-1>", make_cmd(q))
                 tk.Label(rowf, text=at[5:], bg=CARD, fg=DIM, font=self.f_tiny).pack(side="right")
 
+        trace = keyword.trace_add("write", lambda *_: rerender())
+        filter_entry.bind("<Destroy>", lambda e: keyword.trace_remove("write", trace))
         rerender()
         btnbar = tk.Frame(win, bg=BG)
         btnbar.pack(fill="x", padx=16, pady=12)
 
         def clear():
             if self._save_history([]):
-                rerender()
+                keyword.set("")
                 notice.configure(text="")
             else:
                 notice.configure(text="历史保存失败")

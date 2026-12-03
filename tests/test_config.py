@@ -58,3 +58,18 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(items[0]["summary"], "updated")
         self.assertEqual(len(items), 50)
         self.assertEqual(config.add_history(items, " ", "ip", ""), items)
+
+    def test_filter_history_matches_query_and_summary_in_order(self):
+        items = [
+            {"query": "Example.COM", "summary": "A:192.0.2.15"},
+            {"query": "192.0.2.15", "summary": "Example Network"},
+            {"query": "2001:db8::1"},
+        ]
+        self.assertEqual(config.filter_history(items, "  EXAmple  "), items[:2])
+        self.assertEqual(config.filter_history(items, "DB8"), items[2:])
+
+    def test_filter_history_handles_empty_filter_and_no_match(self):
+        items = [{"query": "8.8.8.8", "summary": None}]
+        self.assertEqual(config.filter_history(items, " \t"), items)
+        self.assertEqual(config.filter_history(items, "unknown"), [])
+        self.assertEqual(config.filter_history([], "unknown"), [])
