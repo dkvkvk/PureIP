@@ -75,6 +75,39 @@ def save_config(cfg):
         pass
 
 
+def history_path():
+    return os.path.join(config_dir(), "history.json")
+
+
+def load_history():
+    try:
+        with open(history_path(), "r", encoding="utf-8-sig") as fh:
+            data = json.load(fh)
+        return data if isinstance(data, list) else []
+    except Exception:
+        return []
+
+
+def save_history(items):
+    try:
+        os.makedirs(config_dir(), exist_ok=True)
+        with open(history_path(), "w", encoding="utf-8") as fh:
+            json.dump(items, fh, ensure_ascii=False, indent=2)
+    except Exception:
+        pass
+
+
+def add_history(items, query, kind, summary):
+    """加入一条历史（去重、最新在前、最多 50 条）。"""
+    query = (query or "").strip()
+    if not query:
+        return items
+    items = [x for x in items if not (x.get("query") == query and x.get("kind") == kind)]
+    items.insert(0, {"query": query, "kind": kind, "summary": summary,
+                     "at": time.strftime("%Y-%m-%d %H:%M:%S")})
+    return items[:50]
+
+
 # ---------------------------------------------------------------- HTTP
 
 class ApiError(Exception):
@@ -241,6 +274,61 @@ def lookup_dns(query, api_key=None):
     return http_json(HOST + "/dns/" + urllib.parse.quote(query) + ".json")
 
 
+def lookup_bulk(queries, api_key=None):
+    """批量查询。带 key 走 /api/bulk（一次最多 10 个）；免 key 逐个查。
+    返回 [(ip, info_or_None, error_or_None), ...]。"""
+    ips = []
+    seen = set()
+    for q in queries:
+        q = (q or "").strip()
+        if q and q not in seen:
+            seen.add(q)
+            ips.append(q)
+    if not ips:
+        raise ApiError("没有可查询的 IP", "NO_IPS")
+    if len(ips) > 10:
+        raise ApiError("一次最多 10 个 IP（当前 %d 个）" % len(ips), "TOO_MANY")
+
+    results = []
+    if api_key:
+        body = json.dumps({"ips": ips}).encode("utf-8")
+        req = urllib.request.Request(API + "/bulk", data=body, method="POST",
+                                     headers={"User-Agent": UA, "Accept": "application/json",
+                                              "Content-Type": "application/json",
+                                              "X-API-Key": api_key})
+        try:
+            with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:
+                raw = resp.read().decode("utf-8", "replace")
+            data = json.loads(raw)
+            by_ip = data.get("results") or {}
+            for ip in ips:
+                item = by_ip.get(ip) or {}
+                if item.get("error"):
+                    results.append((ip, None, item["error"].get("message") or item["error"].get("code")))
+                else:
+                    results.append((ip, norm_keyed(item), None))
+            return results
+        except urllib.error.HTTPError as exc:
+            raw = exc.read().decode("utf-8", "replace")
+            try:
+                err = json.loads(raw).get("error") or json.loads(raw)
+                raise ApiError(err.get("message") or str(exc.code), err.get("code", ""))
+            except ApiError:
+                raise
+            except Exception:
+                raise ApiError("HTTP %s" % exc.code, "HTTP_%s" % exc.code)
+        except urllib.error.URLError as exc:
+            raise ApiError("网络不通：%s" % (exc.reason,), "NETWORK")
+
+    # 免 key：逐个查，逐个归一化
+    for ip in ips:
+        try:
+            results.append((ip, lookup_ip(ip, None), None))
+        except ApiError as exc:
+            results.append((ip, None, str(exc)))
+    return results
+
+
 def _clip(text, width=44):
     text = str(text or "")
     return text if len(text) <= width else text[:width - 1] + "…"
@@ -310,7 +398,7 @@ class App(object):
     def __init__(self, root):
         self.root = root
         self.cfg = load_config()
-        self.history = []
+        self.history = load_history()
         self.busy = False
         self.collapsed = False
         self.topmost = bool(self.cfg.get("topmost", True))
@@ -438,11 +526,20 @@ class App(object):
         helpbtn = tk.Label(foot, text="帮助", bg=BG, fg=DIM, font=self.f_tiny, cursor="hand2")
         helpbtn.pack(side="right", padx=(0, 10))
         helpbtn.bind("<Button-1>", lambda e: self.open_help())
+        histbtn = tk.Label(foot, text="历史", bg=BG, fg=DIM, font=self.f_tiny, cursor="hand2")
+        histbtn.pack(side="right", padx=(0, 10))
+        histbtn.bind("<Button-1>", lambda e: self.open_history())
+        bulkbtn = tk.Label(foot, text="批量", bg=BG, fg=DIM, font=self.f_tiny, cursor="hand2")
+        bulkbtn.pack(side="right", padx=(0, 10))
+        bulkbtn.bind("<Button-1>", lambda e: self.open_bulk())
 
         self.last_result = None
         self._update_mode_hint()
         self.card.bind("<Configure>", lambda e: self._sync_wrap())
         self.root.bind("<Configure>", lambda e: self._sync_wrap())
+        for w in (self.card, self.ip_label, self.sub_label, self.geo_label,
+                  self.net_label, self.tz_label, self.dns_box):
+            w.bind("<Button-3>", self._context_menu)
 
     def _bar_button(self, parent, text, command, color):
         label = tk.Label(parent, text=text, bg=CARD, fg=color, font=self.f_tiny, padx=7,
@@ -547,6 +644,12 @@ class App(object):
             self._render_dns(result)
         else:
             self._render_ip(result)
+        # 记入历史（本机公网/私有查询也记查询串）
+        q = (result.get("query") or "").strip()
+        if q:
+            self.history = add_history(self.history, q, result["kind"],
+                                       summarize(result))
+            save_history(self.history)
 
     def _render_ip(self, result):
         info = result["data"]
@@ -701,6 +804,209 @@ class App(object):
         self.root.clipboard_append(text.strip())
         self.set_status("已复制到剪贴板", GREEN)
 
+    # -------------------------------------------------- 批量 / 历史 / 右键
+
+    def open_bulk(self):
+        win = tk.Toplevel(self.root)
+        win.title("批量查询")
+        win.configure(bg=BG)
+        win.attributes("-topmost", True)
+        win.geometry("600x500+%d+%d" % (self.root.winfo_x() - 60, self.root.winfo_y() + 20))
+        win.resizable(False, False)
+
+        tk.Label(win, text="批量 IP 查询（最多 10 个）", bg=BG, fg=ACCENT,
+                 font=self.f_big, anchor="w").pack(fill="x", padx=16, pady=(14, 4))
+        tk.Label(win, text="每行一个 IP，或用空格 / 逗号分隔", bg=BG, fg=DIM,
+                 font=self.f_tiny, anchor="w").pack(fill="x", padx=16)
+
+        entry = tk.Text(win, bg=CARD2, fg=FG, insertbackground=ACCENT, relief="flat",
+                        font=self.f_mono, height=4, highlightthickness=1,
+                        highlightbackground=LINE)
+        entry.pack(fill="x", padx=16, pady=10)
+        entry.focus_set()
+
+        cols = tk.Frame(win, bg=BG)
+        cols.pack(fill="both", expand=True, padx=16)
+        cols.columnconfigure(0, weight=1)
+
+        result = tk.Text(cols, bg=CARD, fg=FG, font=self.f_mono, relief="flat", bd=0,
+                         highlightthickness=0, wrap="none")
+        scroll = tk.Scrollbar(cols, command=result.yview, bg=CARD2, troughcolor=CARD, width=10)
+        result.pack(side="left", fill="both", expand=True)
+        scroll.pack(side="right", fill="y")
+        result.configure(yscrollcommand=scroll.set, state="disabled")
+        result.tag_configure("head", foreground=ACCENT)
+        result.tag_configure("err", foreground=RED)
+
+        def show(text, tag=None):
+            result.configure(state="normal")
+            result.delete("1.0", "end")
+            if text:
+                result.insert("1.0", text, tag or "")
+            result.configure(state="disabled")
+
+        def do_query():
+            raw = entry.get("1.0", "end").strip()
+            parts = [p for p in __import__("re").split(r"[\s,;]+", raw) if p]
+            if not parts:
+                show("请先输入 IP", "err")
+                return
+            if len(parts) > 10:
+                show("一次最多 10 个 IP（当前 %d 个）" % len(parts), "err")
+                return
+            show("查询中…")
+            win.update_idletasks()
+
+            def work():
+                try:
+                    rows = lookup_bulk(parts, self.cfg.get("api_key") or None)
+                    self.root.after(0, lambda: show_bulk(rows))
+                except ApiError as exc:
+                    self.root.after(0, lambda msg=str(exc): show(msg, "err"))
+
+            threading.Thread(target=work, daemon=True).start()
+
+        def show_bulk(rows):
+            lines = []
+            for ip, info, err in rows:
+                if err:
+                    lines.append("%-16s  ERROR: %s" % (ip, _clip(err, 40)))
+                else:
+                    place = " / ".join(x for x in (info.get("cc"), info.get("city")) if x) or "?"
+                    org = _clip(info.get("org") or "?", 24)
+                    asn = "AS%s" % info["asn"] if info.get("asn") else "-"
+                    sec = info.get("sec") or {}
+                    flags = []
+                    for label, key in (("VPN", "vpn"), ("代理", "proxy"), ("Tor", "tor")):
+                        if sec.get(key):
+                            flags.append(label)
+                    tag = (" [" + ",".join(flags) + "]") if flags else ""
+                    lines.append("%-16s  %-14s  %-24s  %-9s%s" % (ip, place, org, asn, tag))
+                    # 逐个加入历史
+                    self.history = add_history(self.history, ip, "ip", place)
+            show("\n".join(lines) or "无结果")
+            save_history(self.history)
+            self.set_status("批量查询完成 · %d 个 IP" % len(rows), GREEN)
+
+        btnbar = tk.Frame(win, bg=BG)
+        btnbar.pack(fill="x", padx=16, pady=(6, 14))
+        go = tk.Label(btnbar, text="查询", bg=ACCENT, fg="#1a1200", font=self.f_ui_b,
+                      padx=18, pady=5, cursor="hand2")
+        go.pack(side="left")
+        go.bind("<Button-1>", lambda e: do_query())
+        cp = tk.Label(btnbar, text="复制结果", bg=CARD2, fg=MUTED, font=self.f_ui,
+                      padx=12, pady=5, cursor="hand2")
+        cp.pack(side="left", padx=(8, 0))
+        cp.bind("<Button-1>", lambda e: self._clipboard(result.get("1.0", "end").strip(), win))
+        win.bind("<Escape>", lambda e: win.destroy())
+
+    def open_history(self):
+        win = tk.Toplevel(self.root)
+        win.title("查询历史")
+        win.configure(bg=BG)
+        win.attributes("-topmost", True)
+        win.geometry("520x400+%d+%d" % (self.root.winfo_x() + 20, self.root.winfo_y() + 20))
+        win.resizable(False, False)
+
+        tk.Label(win, text="最近查询（点一条重新查询）", bg=BG, fg=ACCENT,
+                 font=self.f_big, anchor="w").pack(fill="x", padx=16, pady=(14, 8))
+
+        frame = tk.Frame(win, bg=CARD, highlightthickness=1, highlightbackground=LINE)
+        frame.pack(fill="both", expand=True, padx=16)
+        canvas = tk.Canvas(frame, bg=CARD, highlightthickness=0)
+        scroll = tk.Scrollbar(frame, command=canvas.yview, bg=CARD2, troughcolor=CARD, width=10)
+        canvas.pack(side="left", fill="both", expand=True)
+        scroll.pack(side="right", fill="y")
+        canvas.configure(yscrollcommand=scroll.set)
+        inner = tk.Frame(canvas, bg=CARD)
+        canvas.create_window((0, 0), window=inner, anchor="nw")
+        inner.bind("<Configure>", lambda e: canvas.configure(scrollregion=canvas.bbox("all")))
+
+        def rerender():
+            for c in inner.winfo_children():
+                c.destroy()
+            if not self.history:
+                tk.Label(inner, text="（暂无历史，查一个 IP 试试）", bg=CARD, fg=DIM,
+                         font=self.f_ui, anchor="w").pack(fill="x", padx=12, pady=12)
+                return
+            for item in self.history:
+                q = item.get("query")
+                kind = item.get("kind")
+                summary = _clip(item.get("summary") or "", 26)
+                at = item.get("at") or ""
+                rowf = tk.Frame(inner, bg=CARD)
+                rowf.pack(fill="x", padx=8, pady=2)
+
+                def make_cmd(qq=q):
+                    def cmd(e=None):
+                        self.entry.delete(0, "end")
+                        self.entry.insert(0, qq)
+                        self.run_query()
+                        win.destroy()
+                    return cmd
+
+                lbl = tk.Label(rowf, text="%s  ·  %s" % (q, summary), bg=CARD, fg=FG,
+                               font=self.f_ui, anchor="w", cursor="hand2")
+                lbl.pack(side="left", fill="x", expand=True)
+                lbl.bind("<Button-1>", make_cmd(q, kind))
+                tk.Label(rowf, text=at[5:], bg=CARD, fg=DIM, font=self.f_tiny).pack(side="right")
+
+        rerender()
+        btnbar = tk.Frame(win, bg=BG)
+        btnbar.pack(fill="x", padx=16, pady=12)
+
+        def clear():
+            self.history = []
+            save_history(self.history)
+            rerender()
+
+        clr = tk.Label(btnbar, text="清空历史", bg=CARD2, fg=RED, font=self.f_ui,
+                       padx=12, pady=5, cursor="hand2")
+        clr.pack(side="right")
+        clr.bind("<Button-1>", lambda e: clear())
+        win.bind("<Escape>", lambda e: win.destroy())
+
+    def _clipboard(self, text, win=None):
+        self.root.clipboard_clear()
+        self.root.clipboard_append(text)
+        self.set_status("已复制到剪贴板", GREEN)
+        if win:
+            self.set_status("已复制到剪贴板", GREEN)
+
+    def _context_menu(self, event):
+        """结果区右键菜单。"""
+        result = self.last_result
+        menu = tk.Menu(self.root, tearoff=0, bg=CARD2, fg=FG,
+                       activebackground=ACCENT, activeforeground="#1a1200")
+        ip = None
+        if result and result.get("kind") == "ip":
+            ip = (result.get("data") or {}).get("ip")
+        if ip:
+            menu.add_command(label="复制 IP", command=lambda: self._clipboard(ip))
+            info = result["data"]
+            loc = " ".join(x for x in (info.get("cc"), info.get("country"),
+                                       info.get("city")) if x)
+            if loc:
+                menu.add_command(label="复制位置", command=lambda: self._clipboard(loc))
+            menu.add_command(label="复制完整结果", command=self.copy_result)
+            menu.add_separator()
+            menu.add_command(label="在浏览器打开 (ipinfo.dkly.net)",
+                             command=lambda: self._open_url(HOST + "/" + urllib.parse.quote(ip)))
+        else:
+            menu.add_command(label="复制结果", command=self.copy_result)
+        try:
+            menu.tk_popup(event.x_root, event.y_root)
+        finally:
+            menu.grab_release()
+
+    def _open_url(self, url):
+        try:
+            import webbrowser
+            webbrowser.open(url)
+            self.set_status("已在浏览器打开", GREEN)
+        except Exception as exc:
+            self.set_status("打开失败：%s" % exc, RED)
+
     # -------------------------------------------------- 设置
 
     def _update_mode_hint(self):
@@ -714,7 +1020,7 @@ class App(object):
         win.title("帮助")
         win.configure(bg=BG)
         win.attributes("-topmost", True)
-        win.geometry("520x480+%d+%d" % (self.root.winfo_x() + 20, self.root.winfo_y() + 30))
+        win.geometry("520x560+%d+%d" % (self.root.winfo_x() + 20, self.root.winfo_y() + 30))
         win.resizable(False, False)
 
         tk.Label(win, text="dkly IP Terminal · 帮助", bg=BG, fg=ACCENT,
@@ -735,7 +1041,12 @@ class App(object):
             "· 输入 IP（如 8.8.8.8）→ 地理位置卡片：国家/城市/ASN/ISP/时区 + VPN·代理·Tor·托管标记\n"
             "· 输入域名（如 github.com）→ DNS 记录：A/AAAA/MX/NS/TXT 等\n"
             "· 留空直接查询 → 查本机公网 IP\n"
-            "· 回车或点「查询」执行\n\n"
+            "· 回车或点「查询」执行\n"
+            "· 结果区右键：复制 IP / 复制位置 / 浏览器打开\n\n"
+            "【批量 / 历史】\n"
+            "· 点底部「批量」：一次查最多 10 个 IP（每行一个或空格/逗号分隔），出表格\n"
+            "· 点底部「历史」：最近 50 条查询，点一条即可重查，可清空\n"
+            "· 历史存在本机 APPDATA/dkly-ip-terminal/history.json\n\n"
             "【API Key】\n"
             "· 点「设置」填入 dklyIPdatabase 的 key，解锁完整字段 + DNS 额度\n"
             "· 免费注册：ipinfo.dkly.net/dashboard/register.php\n"
@@ -825,6 +1136,12 @@ def main(argv):
     app = App(root)
     if "--help-window" in argv:
         root.after(200, app.open_help)
+    if "--bulk" in argv:
+        root.after(200, app.open_bulk)
+    if "--history" in argv:
+        root.after(200, app.open_history)
+    if "--history" in argv:
+        root.after(200, app.open_history)
     if len(argv) > 1 and argv[1] and not argv[1].startswith("-"):
         app.entry.insert(0, argv[1])
         root.after(200, app.run_query)
