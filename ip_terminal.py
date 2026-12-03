@@ -59,7 +59,7 @@ def config_path():
 
 def load_config():
     try:
-        with open(config_path(), "r", encoding="utf-8") as fh:
+        with open(config_path(), "r", encoding="utf-8-sig") as fh:
             data = json.load(fh)
         return data if isinstance(data, dict) else {}
     except Exception:
