@@ -5,7 +5,7 @@ from tkinter import messagebox
 from ..api import ApiError, HOST, lookup_dns, lookup_ip
 from ..config import add_history, load_config, load_history, save_config, save_history
 from ..formatting import copy_text, dns_lines, format_tz_offset, summarize
-from ..validate import is_ip, looks_like_host
+from ..validate import clipboard_candidate, is_ip, looks_like_host
 from .dialogs import Dialogs
 from .geometry import restored_geometry, screen_bounds
 from .theme import ACCENT, BG, BLUE, CARD, CARD2, DIM, FG, GREEN, LINE, MUTED, RED, font_factory
@@ -31,6 +31,7 @@ class App(Dialogs):
         self.topmost = bool(self.cfg.get("topmost", True))
         self._drag = (0, 0)
         self._dialogs = {}
+        self._clipboard_hint = None
 
         root.title("dkly IP Terminal")
         root.overrideredirect(True)
@@ -55,6 +56,7 @@ class App(Dialogs):
 
         self._build()
         root.bind("<Escape>", lambda e: self.collapse(True))
+        root.bind("<FocusIn>", self._show_clipboard_hint)
         root.protocol("WM_DELETE_WINDOW", self.quit)
         self.entry.focus_set()
 
@@ -95,13 +97,21 @@ class App(Dialogs):
         row.pack(fill="x")
         holder = tk.Frame(row, bg=CARD2, highlightthickness=1, highlightbackground=LINE)
         holder.pack(side="left", fill="x", expand=True)
+        self._query_text = tk.StringVar(master=self.root)
         self.entry = tk.Entry(holder, bg=CARD2, fg=FG, insertbackground=ACCENT, relief="flat",
-                              font=self.f_mono, bd=0, highlightthickness=0)
+                              font=self.f_mono, bd=0, highlightthickness=0,
+                              textvariable=self._query_text)
         self.entry.pack(fill="x", padx=9, pady=6)
-        self.entry.bind("<Return>", lambda e: self.run_query())
+        self.entry.bind("<Return>", lambda e: self.run_query(use_clipboard_hint=True))
+        self.entry.bind("<Button-1>", lambda e: self.entry.focus_force())
         self.entry.bind("<FocusIn>", lambda e: holder.configure(highlightbackground=ACCENT))
         self.entry.bind("<FocusOut>", lambda e: holder.configure(highlightbackground=LINE))
-        self.entry.insert(0, "")
+        self.entry.bind("<BackSpace>", lambda e: self._clear_clipboard_hint())
+        self.entry.bind("<Delete>", lambda e: self._clear_clipboard_hint())
+        self._clipboard_prompt = tk.Label(holder, bg=CARD2, fg=MUTED, font=self.f_mono,
+                                          bd=0, padx=0, pady=0, anchor="w", cursor="xterm")
+        self._clipboard_prompt.bind("<Button-1>", lambda e: self.entry.focus_force())
+        self._query_text.trace_add("write", lambda *_: self._clear_clipboard_hint())
 
         self.go = tk.Label(row, text="查询", bg=ACCENT, fg="#1a1200", font=self.f_ui_b,
                            padx=14, pady=6, cursor="hand2")
@@ -248,11 +258,40 @@ class App(Dialogs):
 
     # -------------------------------------------------- 查询
 
-    def run_query(self):
+    def _clear_clipboard_hint(self):
+        self._clipboard_hint = None
+        self._clipboard_prompt.place_forget()
+
+    def _show_clipboard_hint(self, event):
+        if event.widget is not self.root:
+            return
+        if self.collapsed or self.entry.get() or not self.cfg.get("clipboard_hint", True):
+            self._clear_clipboard_hint()
+            return
+        try:
+            text = self.root.clipboard_get()
+        except tk.TclError:
+            self._clear_clipboard_hint()
+            return
+        candidate = clipboard_candidate(text)
+        # Tk may process a pending edit or Return while fetching the clipboard.
+        if self.entry.get() or not self.cfg.get("clipboard_hint", True):
+            return
+        if not candidate:
+            self._clear_clipboard_hint()
+            return
+        self._clipboard_hint = candidate
+        self._clipboard_prompt.configure(text="回车查询剪贴板：" + candidate)
+        self._clipboard_prompt.place(x=9, rely=0.5, relwidth=1, width=-18, anchor="w")
+
+    def run_query(self, *, use_clipboard_hint=False):
         if self.busy:
             self.set_status("上一个查询还没结束", ACCENT)
             return
         query = self.entry.get().strip()
+        if use_clipboard_hint and not query and self._clipboard_hint:
+            query = self._clipboard_hint
+            self._query_text.set(query)
         key = self.cfg.get("api_key") or None
         self.busy = True
         self.set_status("查询中…", ACCENT)

@@ -307,11 +307,19 @@ class Dialogs:
         entry.insert(0, self.cfg.get("api_key") or "")
         entry.focus_set()
 
+        clipboard_hint = tk.BooleanVar(master=win, value=self.cfg.get("clipboard_hint", True))
+        tk.Checkbutton(win, text="读取剪贴板提示", variable=clipboard_hint, bg=BG, fg=FG,
+                       activebackground=BG, activeforeground=FG, selectcolor=CARD2,
+                       font=self.f_ui, highlightthickness=0).pack(anchor="w", padx=16)
+
         notice = tk.Label(win, bg=BG, font=self.f_ui, anchor="w")
         notice.pack(fill="x", padx=16, pady=(0, 6))
 
         def save():
-            if self._save_config(dict(self.cfg, api_key=entry.get().strip())):
+            cfg = dict(self.cfg, api_key=entry.get().strip(), clipboard_hint=clipboard_hint.get())
+            if self._save_config(cfg):
+                if not cfg["clipboard_hint"]:
+                    self._clear_clipboard_hint()
                 self._update_mode_hint()
                 win.destroy()
             else:

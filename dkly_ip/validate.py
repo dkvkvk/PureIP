@@ -1,5 +1,7 @@
 import ipaddress
 import re
+from typing import Optional
+from urllib.parse import urlsplit
 
 
 def is_ip(text):
@@ -16,6 +18,20 @@ def looks_like_host(text):
     if " " in text or "/" in text:
         return False
     return "." in text or text == "localhost"
+
+
+def clipboard_candidate(text) -> Optional[str]:
+    """从剪贴板的第一个词取出 IP 或域名，也支持 URL 中的主机名。"""
+    words = text.split(maxsplit=1)
+    if not words:
+        return None
+    candidate = words[0]
+    if "://" in candidate or candidate.startswith("//"):
+        try:
+            candidate = urlsplit(candidate).hostname or ""
+        except ValueError:
+            return None
+    return candidate if is_ip(candidate) or looks_like_host(candidate) else None
 
 
 def parse_bulk_input(text):
