@@ -1,0 +1,779 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""dkly IP Terminal — 本地终端窗口，查 IP 地理位置 / DNS。
+
+数据源：dklyIPdatabase (https://ipinfo.dkly.net)
+纯标准库实现（tkinter + urllib），无第三方依赖。
+"""
+
+import ipaddress
+import json
+import os
+import sys
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+
+import tkinter as tk
+import tkinter.font as tkfont
+
+VERSION = "1.0.0"
+HOST = "https://ipinfo.dkly.net"
+API = HOST + "/api"
+UA = "dkly-ip-terminal/" + VERSION
+TIMEOUT = 12
+
+CONN_LABEL = {
+    "isp": "家庭/ISP",
+    "business": "企业",
+    "hosting": "机房托管",
+    "education": "教育网",
+    "government": "政府",
+}
+
+BG = "#0f1115"
+CARD = "#171a21"
+CARD2 = "#1d2129"
+LINE = "#2a2f3a"
+FG = "#e6edf3"
+MUTED = "#8b949e"
+DIM = "#5b6472"
+ACCENT = "#f9a825"
+GREEN = "#3fb950"
+RED = "#f85149"
+BLUE = "#58a6ff"
+
+
+# ---------------------------------------------------------------- 配置
+
+def config_dir():
+    base = os.environ.get("APPDATA") or os.path.expanduser("~/.config")
+    return os.path.join(base, "dkly-ip-terminal")
+
+
+def config_path():
+    return os.path.join(config_dir(), "config.json")
+
+
+def load_config():
+    try:
+        with open(config_path(), "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def save_config(cfg):
+    try:
+        os.makedirs(config_dir(), exist_ok=True)
+        with open(config_path(), "w", encoding="utf-8") as fh:
+            json.dump(cfg, fh, ensure_ascii=False, indent=2)
+    except Exception:
+        pass
+
+
+# ---------------------------------------------------------------- HTTP
+
+class ApiError(Exception):
+    def __init__(self, message, code=""):
+        Exception.__init__(self, message)
+        self.code = code
+
+
+def http_json(url, api_key=None):
+    headers = {"User-Agent": UA, "Accept": "application/json"}
+    if api_key:
+        headers["X-API-Key"] = api_key
+    req = urllib.request.Request(url, headers=headers)
+    try:
+        with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:
+            raw = resp.read().decode("utf-8", "replace")
+    except urllib.error.HTTPError as exc:
+        raw = exc.read().decode("utf-8", "replace")
+        try:
+            body = json.loads(raw)
+        except Exception:
+            raise ApiError("HTTP %s" % exc.code, "HTTP_%s" % exc.code)
+        err = body.get("error") if isinstance(body.get("error"), dict) else body
+        raise ApiError(err.get("message") or ("HTTP %s" % exc.code), err.get("code", ""))
+    except urllib.error.URLError as exc:
+        raise ApiError("网络不通：%s" % (exc.reason,), "NETWORK")
+    except Exception as exc:
+        raise ApiError("请求失败：%s" % (exc,), "NETWORK")
+    try:
+        return json.loads(raw)
+    except Exception:
+        raise ApiError("返回不是 JSON（可能被拦截）", "BAD_RESPONSE")
+
+
+def is_ip(text):
+    try:
+        ipaddress.ip_address(text)
+        return True
+    except Exception:
+        return False
+
+
+def looks_like_host(text):
+    if not text or len(text) > 253:
+        return False
+    if " " in text or "/" in text:
+        return False
+    return "." in text or text == "localhost"
+
+
+# ---------------------------------------------------------------- 归一化
+
+def _blank(value):
+    return value is not None and value != "" and value != []
+
+
+def norm_keyless(data):
+    sec = data.get("security") or {}
+    return {
+        "source": "keyless",
+        "ip": data.get("ip"),
+        "type": data.get("type") or ("IPv6" if ":" in (data.get("ip") or "") else "IPv4"),
+        "hostname": data.get("hostname"),
+        "country": data.get("country"),
+        "cc": data.get("country_code"),
+        "continent": data.get("continent"),
+        "region": data.get("region"),
+        "city": data.get("city"),
+        "postal": data.get("postal"),
+        "lat": data.get("latitude"),
+        "lon": data.get("longitude"),
+        "tz": data.get("timezone"),
+        "tz_abbr": None,
+        "tz_offset": None,
+        "asn": data.get("asn"),
+        "org": data.get("org"),
+        "route": data.get("route"),
+        "conn_type": data.get("connection_type"),
+        "company_type": None,
+        "currency": None,
+        "in_eu": None,
+        "bogon": bool(data.get("bogon")),
+        "note": data.get("note"),
+        "sec": {
+            "vpn": sec.get("vpn"),
+            "proxy": sec.get("proxy"),
+            "tor": sec.get("tor"),
+            "hosting": sec.get("hosting"),
+            "relay": None,
+            "abuser": None,
+            "attacker": None,
+            "threat": None,
+        },
+    }
+
+
+def norm_keyed(data):
+    loc = data.get("location") or {}
+    country = loc.get("country") or {}
+    region = loc.get("region") or {}
+    conn = data.get("connection") or {}
+    sec = data.get("security") or {}
+    tz = data.get("time_zone") or {}
+    comp = data.get("company") or {}
+    cur = data.get("currency") or {}
+    return {
+        "source": "keyed",
+        "ip": data.get("ip"),
+        "type": data.get("type") or ("IPv6" if ":" in (data.get("ip") or "") else "IPv4"),
+        "hostname": data.get("hostname"),
+        "country": country.get("name"),
+        "cc": country.get("code"),
+        "continent": (loc.get("continent") or {}).get("name"),
+        "region": region.get("name"),
+        "city": loc.get("city"),
+        "postal": loc.get("postal"),
+        "lat": loc.get("latitude"),
+        "lon": loc.get("longitude"),
+        "tz": tz.get("id"),
+        "tz_abbr": tz.get("abbreviation"),
+        "tz_offset": tz.get("offset"),
+        "asn": conn.get("asn"),
+        "org": conn.get("organization") or comp.get("name"),
+        "route": conn.get("route"),
+        "conn_type": conn.get("type"),
+        "company_type": comp.get("type"),
+        "currency": cur.get("code"),
+        "in_eu": loc.get("in_eu"),
+        "bogon": bool(sec.get("is_bogon")),
+        "note": None,
+        "sec": {
+            "vpn": sec.get("is_vpn"),
+            "proxy": sec.get("is_proxy"),
+            "tor": sec.get("is_tor") or sec.get("is_tor_exit"),
+            "hosting": sec.get("is_cloud_provider"),
+            "relay": sec.get("is_relay"),
+            "abuser": sec.get("is_abuser"),
+            "attacker": sec.get("is_attacker"),
+            "threat": sec.get("is_threat"),
+        },
+    }
+
+
+# ---------------------------------------------------------------- 查询
+
+def lookup_ip(query, api_key=None):
+    query = (query or "").strip()
+    if api_key:
+        url = API + "/" + ("?ip=" + urllib.parse.quote(query) if query else "")
+        return norm_keyed(http_json(url, api_key))
+    if not query:
+        return norm_keyless(http_json(HOST + "/json"))
+    if not is_ip(query):
+        raise ApiError("不是合法 IP：%s" % query, "INVALID_IP")
+    return norm_keyless(http_json(HOST + "/" + urllib.parse.quote(query) + "/json"))
+
+
+def lookup_dns(query, api_key=None):
+    query = (query or "").strip()
+    if not query:
+        raise ApiError("DNS 查询需要一个域名或 IP", "INVALID_QUERY")
+    if api_key:
+        return http_json(API + "/dns?q=" + urllib.parse.quote(query), api_key)
+    return http_json(HOST + "/dns/" + urllib.parse.quote(query) + ".json")
+
+
+def _clip(text, width=44):
+    text = str(text or "")
+    return text if len(text) <= width else text[:width - 1] + "…"
+
+
+def dns_lines(data, limit=6):
+    records = data.get("records") or {}
+    out = []
+    for rtype in ("A", "AAAA", "CNAME", "MX", "NS", "TXT", "PTR"):
+        rows = records.get(rtype) or []
+        if not rows:
+            continue
+        shown = []
+        for row in rows[:limit]:
+            if rtype in ("A", "AAAA"):
+                item = row.get("ip") or ""
+                info = row.get("info") or {}
+                tag = " ".join(x for x in (info.get("cc"), info.get("org")) if x)
+                if tag:
+                    item = "%s  (%s)" % (item, tag)
+                shown.append(item)
+            elif rtype == "MX":
+                shown.append("%s %s" % (row.get("priority"), _clip(row.get("target") or "∅")))
+            elif rtype == "PTR":
+                shown.append(_clip(row.get("name") or ""))
+            else:
+                shown.append(_clip(row.get("target") or row.get("value") or ""))
+        if len(rows) > limit:
+            shown.append("… +%d" % (len(rows) - limit))
+        out.append((rtype, shown))
+    return out
+
+
+def summarize(result):
+    if result.get("kind") == "dns":
+        data = result["data"]
+        parts = []
+        for rtype, rows in dns_lines(data, 2):
+            parts.append("%s:%s" % (rtype, rows[0] if rows else ""))
+        return " ".join(parts)[:90]
+    info = result["data"]
+    bits = [x for x in (info.get("country"), info.get("city")) if x]
+    return " · ".join(bits)[:90] or "无位置数据"
+
+
+# ---------------------------------------------------------------- 自检
+
+def selftest(queries):
+    print("dkly IP Terminal %s — selftest" % VERSION)
+    key = load_config().get("api_key") or None
+    print("api key:", "已配置" if key else "未配置（免 key 模式）")
+    for q in queries:
+        print("\n== %s" % (q or "(本机 IP)"))
+        try:
+            if is_ip(q) or not q:
+                print(json.dumps(lookup_ip(q, key), ensure_ascii=False, indent=2)[:900])
+            else:
+                print(json.dumps(dns_lines(lookup_dns(q, key)), ensure_ascii=False)[:600])
+        except ApiError as exc:
+            print("  ERROR [%s] %s" % (exc.code, exc))
+    return 0
+
+
+# ---------------------------------------------------------------- 界面
+
+class App(object):
+    def __init__(self, root):
+        self.root = root
+        self.cfg = load_config()
+        self.history = []
+        self.busy = False
+        self.collapsed = False
+        self.topmost = bool(self.cfg.get("topmost", True))
+        self._drag = (0, 0)
+
+        root.title("dkly IP Terminal")
+        root.overrideredirect(True)
+        root.configure(bg=LINE)
+        root.attributes("-topmost", self.topmost)
+        geo = self.cfg.get("geometry") or "470x400+%d+%d" % (
+            max(0, root.winfo_screenwidth() - 520), 120)
+        root.geometry(geo)
+        root.minsize(360, 34)
+
+        self.f_num = self._font("Consolas", 15, "bold")
+        self.f_big = self._font("Consolas", 13, "bold")
+        self.f_ui = self._font("Microsoft YaHei UI", 9)
+        self.f_ui_b = self._font("Microsoft YaHei UI", 9, "bold")
+        self.f_mono = self._font("Consolas", 9)
+        self.f_tiny = self._font("Consolas", 8)
+
+        self._build()
+        root.bind("<Escape>", lambda e: self.collapse(True))
+        root.protocol("WM_DELETE_WINDOW", self.quit)
+        self.entry.focus_set()
+
+    def _font(self, family, size, weight="normal"):
+        try:
+            families = set(tkfont.families(self.root))
+        except Exception:
+            families = set()
+        if family not in families:
+            family = "Segoe UI" if family != "Consolas" else "Courier New"
+        return tkfont.Font(family=family, size=size, weight=weight)
+
+    # -------------------------------------------------- 结构
+
+    def _build(self):
+        wrap = tk.Frame(self.root, bg=BG)
+        wrap.pack(fill="both", expand=True, padx=1, pady=1)
+        self.wrap = wrap
+
+        bar = tk.Frame(wrap, bg=CARD, height=32)
+        bar.pack(fill="x")
+        bar.pack_propagate(False)
+        self.bar = bar
+        for widget in (bar,):
+            widget.bind("<Button-1>", self._drag_start)
+            widget.bind("<B1-Motion>", self._drag_move)
+
+        self.dot = tk.Label(bar, text="●", bg=CARD, fg=DIM, font=self.f_tiny)
+        self.dot.pack(side="left", padx=(10, 4))
+        title = tk.Label(bar, text="DKLY IP TERMINAL", bg=CARD, fg=MUTED, font=self.f_tiny)
+        title.pack(side="left")
+        for widget in (self.dot, title):
+            widget.bind("<Button-1>", self._drag_start)
+            widget.bind("<B1-Motion>", self._drag_move)
+            widget.bind("<Double-Button-1>", lambda e: self.toggle_topmost())
+
+        self.btn_close = self._bar_button(bar, "✕", self.quit, RED)
+        self.btn_min = self._bar_button(bar, "—", lambda: self.collapse(True), MUTED)
+        self.btn_pin = self._bar_button(bar, "📌" if self.topmost else "📍", self.toggle_topmost,
+                                        ACCENT if self.topmost else DIM)
+
+        body = tk.Frame(wrap, bg=BG)
+        body.pack(fill="both", expand=True, padx=12, pady=(10, 10))
+        self.body = body
+
+        row = tk.Frame(body, bg=BG)
+        row.pack(fill="x")
+        holder = tk.Frame(row, bg=CARD2, highlightthickness=1, highlightbackground=LINE)
+        holder.pack(side="left", fill="x", expand=True)
+        self.entry = tk.Entry(holder, bg=CARD2, fg=FG, insertbackground=ACCENT, relief="flat",
+                              font=self.f_mono, bd=0, highlightthickness=0)
+        self.entry.pack(fill="x", padx=9, pady=6)
+        self.entry.bind("<Return>", lambda e: self.run_query())
+        self.entry.bind("<FocusIn>", lambda e: holder.configure(highlightbackground=ACCENT))
+        self.entry.bind("<FocusOut>", lambda e: holder.configure(highlightbackground=LINE))
+        self.entry.insert(0, "")
+
+        self.go = tk.Label(row, text="查询", bg=ACCENT, fg="#1a1200", font=self.f_ui_b,
+                           padx=14, pady=6, cursor="hand2")
+        self.go.pack(side="left", padx=(8, 0))
+        self.go.bind("<Button-1>", lambda e: self.run_query())
+
+        self.card = tk.Frame(body, bg=CARD, highlightthickness=1, highlightbackground=LINE)
+        self.card.pack(fill="both", expand=True, pady=(10, 8))
+
+        self.ip_label = tk.Label(self.card, text="—", bg=CARD, fg=FG, font=self.f_num, anchor="w")
+        self.ip_label.pack(fill="x", padx=12, pady=(10, 0))
+        self.sub_label = tk.Label(self.card, text="输入 IP 或域名，回车查询", bg=CARD, fg=DIM,
+                                  font=self.f_mono, anchor="w", justify="left")
+        self.sub_label.pack(fill="x", padx=12, pady=(1, 0))
+
+        self.geo_label = tk.Label(self.card, text="", bg=CARD, fg=ACCENT, font=self.f_ui_b,
+                                  anchor="w", justify="left", wraplength=430)
+        self.geo_label.pack(fill="x", padx=12, pady=(7, 0))
+        self.net_label = tk.Label(self.card, text="", bg=CARD, fg=MUTED, font=self.f_mono,
+                                  anchor="w", justify="left", wraplength=430)
+        self.net_label.pack(fill="x", padx=12, pady=(2, 0))
+        self.tz_label = tk.Label(self.card, text="", bg=CARD, fg=MUTED, font=self.f_mono,
+                                 anchor="w", justify="left", wraplength=430)
+        self.tz_label.pack(fill="x", padx=12, pady=(2, 0))
+
+        self.pills = tk.Frame(self.card, bg=CARD)
+        self.pills.pack(fill="x", padx=10, pady=(8, 0))
+
+        self.dns_box = tk.Text(self.card, bg=CARD, fg=BLUE, font=self.f_mono, relief="flat",
+                               bd=0, highlightthickness=0, wrap="none", height=1,
+                               insertwidth=0, cursor="arrow")
+        self.dns_box.pack(fill="both", expand=True, padx=(12, 6), pady=(6, 8))
+        self.dns_box.configure(state="disabled")
+
+        foot = tk.Frame(body, bg=BG)
+        foot.pack(fill="x")
+        self.status = tk.Label(foot, text="就绪 · 免 key 模式", bg=BG, fg=DIM, font=self.f_tiny,
+                               anchor="w")
+        self.status.pack(side="left")
+        self.copy = tk.Label(foot, text="复制", bg=BG, fg=DIM, font=self.f_tiny, cursor="hand2")
+        self.copy.pack(side="right")
+        self.copy.bind("<Button-1>", lambda e: self.copy_result())
+        gear = tk.Label(foot, text="设置", bg=BG, fg=DIM, font=self.f_tiny, cursor="hand2")
+        gear.pack(side="right", padx=(0, 12))
+        gear.bind("<Button-1>", lambda e: self.open_settings())
+
+        self.last_result = None
+        self._update_mode_hint()
+        self.card.bind("<Configure>", lambda e: self._sync_wrap())
+        self.root.bind("<Configure>", lambda e: self._sync_wrap())
+
+    def _bar_button(self, parent, text, command, color):
+        label = tk.Label(parent, text=text, bg=CARD, fg=color, font=self.f_tiny, padx=7,
+                         cursor="hand2")
+        label.pack(side="right", padx=(0, 2))
+        label.bind("<Button-1>", lambda e: command())
+        label.bind("<Enter>", lambda e: label.configure(bg=CARD2))
+        label.bind("<Leave>", lambda e: label.configure(bg=CARD))
+        return label
+
+    # -------------------------------------------------- 窗口行为
+
+    def _drag_start(self, event):
+        self._drag = (event.x_root - self.root.winfo_x(), event.y_root - self.root.winfo_y())
+
+    def _drag_move(self, event):
+        x = event.x_root - self._drag[0]
+        y = event.y_root - self._drag[1]
+        self.root.geometry("+%d+%d" % (x, y))
+
+    def _sync_wrap(self):
+        width = max(180, self.root.winfo_width() - 40)
+        for label in (self.geo_label, self.net_label, self.tz_label):
+            label.configure(wraplength=width)
+
+    def toggle_topmost(self):
+        self.topmost = not self.topmost
+        self.root.attributes("-topmost", self.topmost)
+        self.btn_pin.configure(text="📌" if self.topmost else "📍",
+                               fg=ACCENT if self.topmost else DIM)
+        self.cfg["topmost"] = self.topmost
+        self._save_geometry()
+
+    def collapse(self, state=None):
+        self.collapsed = not self.collapsed if state is None else state
+        if self.collapsed:
+            self.body.pack_forget()
+            self.root.geometry("%dx34" % max(200, self.root.winfo_width()))
+            self.btn_min.configure(text="▢")
+        else:
+            self.body.pack(fill="both", expand=True, padx=12, pady=(10, 10))
+            self.root.geometry("%dx400" % max(360, self.root.winfo_width()))
+            self.btn_min.configure(text="—")
+            self.entry.focus_set()
+
+    def quit(self):
+        self._save_geometry()
+        self.root.destroy()
+
+    def _save_geometry(self):
+        try:
+            self.cfg["geometry"] = "%dx%d+%d+%d" % (
+                self.root.winfo_width(), self.root.winfo_height(),
+                self.root.winfo_x(), self.root.winfo_y())
+        except Exception:
+            pass
+        save_config(self.cfg)
+
+    # -------------------------------------------------- 查询
+
+    def run_query(self):
+        if self.busy:
+            return
+        query = self.entry.get().strip()
+        self.busy = True
+        self.set_status("查询中…", ACCENT)
+        self.dot.configure(fg=ACCENT)
+        threading.Thread(target=self._worker, args=(query,), daemon=True).start()
+
+    def _worker(self, query):
+        key = self.cfg.get("api_key") or None
+        try:
+            if query and not is_ip(query) and looks_like_host(query):
+                data = lookup_dns(query, key)
+                result = {"kind": "dns", "query": query, "data": data}
+            else:
+                result = {"kind": "ip", "query": query, "data": lookup_ip(query, key)}
+        except ApiError as exc:
+            result = {"kind": "error", "query": query, "error": str(exc), "code": exc.code}
+        except Exception as exc:
+            result = {"kind": "error", "query": query, "error": "未知错误：%s" % exc, "code": "UNKNOWN"}
+        self.root.after(0, lambda: self._render(result))
+
+    def _render(self, result):
+        self.busy = False
+        self.dot.configure(fg=GREEN if result["kind"] != "error" else RED)
+        self.last_result = result
+        for child in self.pills.winfo_children():
+            child.destroy()
+        self._set_dns_text("")
+
+        if result["kind"] == "error":
+            self.ip_label.configure(text="查询失败", fg=RED)
+            self.sub_label.configure(text="%s  %s" % (result["query"] or "(本机)", result["error"]))
+            self.geo_label.configure(text="")
+            self.net_label.configure(text="")
+            self.tz_label.configure(text="")
+            self.set_status("失败 · %s" % (result["code"] or "ERROR"), RED)
+            return
+
+        if result["kind"] == "dns":
+            self._render_dns(result)
+        else:
+            self._render_ip(result)
+
+    def _render_ip(self, result):
+        info = result["data"]
+        self._hide_ip_rows(False)
+        self.ip_label.configure(text=info.get("ip") or "—", fg=FG)
+        head = []
+        if info.get("type"):
+            head.append(info["type"])
+        if info.get("hostname"):
+            head.append("PTR " + info["hostname"])
+        if info.get("source") == "keyless":
+            head.append("免 key")
+        self.sub_label.configure(text="  ·  ".join(head) or "")
+
+        if info.get("bogon"):
+            self.geo_label.configure(text="私有 / 保留地址", fg=MUTED)
+            self.net_label.configure(text=info.get("note") or "无地理位置数据")
+            self.tz_label.configure(text="")
+            self.set_status("bogon · 不消耗额度", MUTED)
+            return
+
+        geo = []
+        if info.get("cc"):
+            geo.append(info["cc"])
+        if info.get("country"):
+            geo.append(info["country"])
+        if info.get("region"):
+            geo.append(info["region"])
+        if info.get("city"):
+            geo.append(info["city"])
+        if info.get("postal"):
+            geo.append(info["postal"])
+        self.geo_label.configure(text=" · ".join(geo) or "位置未知")
+
+        net = []
+        if info.get("org"):
+            net.append(info["org"])
+        if info.get("asn"):
+            net.append("AS%d" % info["asn"])
+        if info.get("route"):
+            net.append(info["route"])
+        ctype = CONN_LABEL.get(info.get("conn_type") or "")
+        if ctype:
+            net.append(ctype)
+        self.net_label.configure(text=" · ".join(net) or "网络未知")
+
+        tz = []
+        if info.get("tz"):
+            tz.append(info["tz"])
+        if info.get("tz_abbr"):
+            tz.append(info["tz_abbr"])
+        if info.get("tz_offset") is not None:
+            hours = info["tz_offset"] / 3600.0
+            tz.append("UTC%+.1f" % hours)
+        if info.get("lat") is not None and info.get("lon") is not None:
+            tz.append("%.4f, %.4f" % (info["lat"], info["lon"]))
+        self.tz_label.configure(text=" · ".join(tz))
+
+        sec = info.get("sec") or {}
+        pairs = [("VPN", sec.get("vpn")), ("代理", sec.get("proxy")), ("Tor", sec.get("tor")),
+                 ("托管", sec.get("hosting"))]
+        if sec.get("relay"):
+            pairs.append(("中继", True))
+        if sec.get("threat"):
+            pairs.append(("威胁", True))
+        if sec.get("abuser"):
+            pairs.append(("滥用", True))
+        for name, value in pairs:
+            self._pill(name, value)
+        risky = sum(1 for _, v in pairs if v)
+        self.set_status("匿名/风险标记 %d 项 · %s" % (
+            risky, "带 key 完整数据" if info.get("source") == "keyed" else "免 key 精简数据"),
+            ACCENT if risky else GREEN)
+
+    def _hide_ip_rows(self, hide):
+        specs = [
+            (self.geo_label, 12, (7, 0)),
+            (self.net_label, 12, (2, 0)),
+            (self.tz_label, 12, (2, 0)),
+            (self.pills, 10, (8, 0)),
+        ]
+        for widget, padx, pady in specs:
+            if hide:
+                widget.pack_forget()
+            else:
+                widget.pack(fill="x", before=self.dns_box, padx=padx, pady=pady)
+
+    def _render_dns(self, result):
+        data = result["data"]
+        self._hide_ip_rows(True)
+        self.ip_label.configure(text=data.get("query") or result["query"], fg=BLUE)
+        bits = ["DNS"]
+        if data.get("type"):
+            bits.append(data["type"])
+        if data.get("ptr"):
+            bits.append("PTR " + data["ptr"])
+        if data.get("forward_confirmed") is not None:
+            bits.append("正向确认 " + ("✓" if data["forward_confirmed"] else "✗"))
+        self.sub_label.configure(text="  ·  ".join(bits))
+        self.geo_label.configure(text="")
+        self.net_label.configure(text="")
+        self.tz_label.configure(text="")
+        lines = []
+        for rtype, rows in dns_lines(data, 6):
+            lines.append("%-5s %s" % (rtype, rows[0] if rows else ""))
+            for extra in rows[1:]:
+                lines.append("      %s" % extra)
+        self._set_dns_text("\n".join(lines) or "没有记录")
+        total = sum(len(v) for v in (data.get("records") or {}).values())
+        self.set_status("DNS 记录 %d 条 · %s" % (
+            total, "带 key" if self.cfg.get("api_key") else "免 key"), GREEN)
+
+    def _set_dns_text(self, text):
+        box = self.dns_box
+        box.configure(state="normal")
+        box.delete("1.0", "end")
+        if text:
+            box.insert("1.0", text)
+        box.configure(state="disabled")
+
+    def _pill(self, name, value):
+        if value is None:
+            return
+        bg = RED if value else CARD2
+        fg = "#ffffff" if value else DIM
+        label = tk.Label(self.pills, text="%s %s" % (name, "✓" if value else "×"),
+                         bg=bg, fg=fg, font=self.f_tiny, padx=6, pady=1)
+        label.pack(side="left", padx=(0, 5))
+
+    def set_status(self, text, color=MUTED):
+        self.status.configure(text=text, fg=color)
+
+    def copy_result(self):
+        if not self.last_result:
+            return
+        result = self.last_result
+        if result["kind"] == "error":
+            text = "ERROR %s" % result["error"]
+        elif result["kind"] == "dns":
+            text = "\n".join("%s %s" % (t, r) for t, rows in dns_lines(result["data"], 10)
+                             for r in rows)
+        else:
+            info = result["data"]
+            text = "\n".join([
+                "%s (%s)" % (info.get("ip"), info.get("type")),
+                " ".join(x for x in (info.get("country"), info.get("region"), info.get("city")) if x),
+                " ".join(x for x in (info.get("org"), "AS%s" % info.get("asn") if info.get("asn") else None,
+                                     info.get("route")) if x),
+                info.get("tz") or "",
+            ])
+        self.root.clipboard_clear()
+        self.root.clipboard_append(text.strip())
+        self.set_status("已复制到剪贴板", GREEN)
+
+    # -------------------------------------------------- 设置
+
+    def _update_mode_hint(self):
+        if self.cfg.get("api_key"):
+            self.set_status("就绪 · 已配置 API key（完整数据 + DNS 额度）", GREEN)
+        else:
+            self.set_status("就绪 · 免 key 模式（点「设置」填 key 解锁批量/完整字段）", DIM)
+
+    def open_settings(self):
+        win = tk.Toplevel(self.root)
+        win.title("设置")
+        win.configure(bg=BG)
+        win.attributes("-topmost", True)
+        win.geometry("+%d+%d" % (self.root.winfo_x() + 40, self.root.winfo_y() + 60))
+        win.resizable(False, False)
+
+        tk.Label(win, text="dklyIPdatabase API Key", bg=BG, fg=FG, font=self.f_ui_b,
+                 anchor="w").pack(fill="x", padx=16, pady=(14, 2))
+        tk.Label(win, text="留空则使用免 key 端点（仅 IP 基础字段）。\n免费注册：ipinfo.dkly.net/dashboard/register.php",
+                 bg=BG, fg=DIM, font=self.f_tiny, justify="left", anchor="w").pack(fill="x", padx=16)
+
+        entry = tk.Entry(win, bg=CARD2, fg=FG, insertbackground=ACCENT, relief="flat",
+                         font=self.f_mono, width=44, highlightthickness=1,
+                         highlightbackground=LINE)
+        entry.pack(fill="x", padx=16, pady=10, ipady=5)
+        entry.insert(0, self.cfg.get("api_key") or "")
+        entry.focus_set()
+
+        def save():
+            self.cfg["api_key"] = entry.get().strip()
+            save_config(self.cfg)
+            self._update_mode_hint()
+            win.destroy()
+
+        buttons = tk.Frame(win, bg=BG)
+        buttons.pack(fill="x", padx=16, pady=(0, 14))
+        tk.Label(buttons, text="保存", bg=ACCENT, fg="#1a1200", font=self.f_ui_b, padx=16,
+                 pady=5, cursor="hand2").pack(side="right")
+        buttons.winfo_children()[0].bind("<Button-1>", lambda e: save())
+        cancel = tk.Label(buttons, text="取消", bg=CARD2, fg=MUTED, font=self.f_ui, padx=14,
+                          pady=5, cursor="hand2")
+        cancel.pack(side="right", padx=(0, 8))
+        cancel.bind("<Button-1>", lambda e: win.destroy())
+        entry.bind("<Return>", lambda e: save())
+        win.bind("<Escape>", lambda e: win.destroy())
+
+
+def enable_dpi_awareness():
+    if os.name != "nt":
+        return
+    try:
+        from ctypes import windll
+        try:
+            windll.shcore.SetProcessDpiAwareness(1)
+        except Exception:
+            windll.user32.SetProcessDPIAware()
+    except Exception:
+        pass
+
+
+def main(argv):
+    if "--selftest" in argv:
+        idx = argv.index("--selftest")
+        return selftest(argv[idx + 1:] or ["", "8.8.8.8", "1.1.1.1", "github.com"])
+    if "--version" in argv:
+        print(VERSION)
+        return 0
+    enable_dpi_awareness()
+    root = tk.Tk()
+    app = App(root)
+    if len(argv) > 1 and argv[1] and not argv[1].startswith("-"):
+        app.entry.insert(0, argv[1])
+        root.after(200, app.run_query)
+    root.mainloop()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))
