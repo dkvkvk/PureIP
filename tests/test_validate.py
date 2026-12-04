@@ -65,3 +65,16 @@ class ValidateTests(unittest.TestCase):
     def test_extract_ips_keeps_all_addresses_for_limit_validation(self):
         addresses = ["192.0.2.%d" % n for n in range(1, 12)]
         self.assertEqual(extract_ips(" | ".join(addresses)), addresses)
+
+    def test_extract_ips_after_non_hexadecimal_prefixes(self):
+        self.assertEqual(extract_ips(
+            "IP:1.2.3.4 host:8.8.8.8 client:192.0.2.1 addr:2001:db8::1 "
+            "peer:[2001:db8::2]:443 remote:198.51.100.5:8080 mapped:::ffff:203.0.113.9"
+        ), ["1.2.3.4", "8.8.8.8", "192.0.2.1", "2001:db8::1",
+            "2001:db8::2", "198.51.100.5", "::ffff:203.0.113.9"])
+
+    def test_extract_ips_rejects_invalid_prefixed_tokens_and_hex_suffixes(self):
+        self.assertEqual(extract_ips(
+            "IP:999.1.1.1 host:1.2.3.4.5 client:1.2.3.4:443:5 addr:ab::12345 "
+            "ab:1.2.3.4 ab::1.2.3.4"
+        ), ["ab::1.2.3.4"])
