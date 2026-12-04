@@ -3,7 +3,7 @@ import urllib.parse
 from tkinter import messagebox
 
 from ..api import ApiError, HOST, lookup_dns, lookup_ip
-from ..config import add_history, load_config, load_history, save_config, save_history
+from ..config import KEY_DECRYPT_FAILED, add_history, load_config, load_history, save_config, save_history
 from ..formatting import copy_text, dns_lines, format_tz_offset, summarize
 from ..validate import clipboard_candidate, is_ip, looks_like_host
 from .dialogs import Dialogs
@@ -513,7 +513,9 @@ class App(Dialogs):
     # -------------------------------------------------- 设置
 
     def _update_mode_hint(self):
-        if self.cfg.get("api_key"):
+        if self.cfg.get(KEY_DECRYPT_FAILED):
+            self.set_status("已保存的 API key 无法解密，请重新填写", RED)
+        elif self.cfg.get("api_key"):
             self.set_status("就绪 · 已配置 API key（完整数据 + DNS 额度）", GREEN)
         else:
             self.set_status("就绪 · 免 key 模式", DIM)

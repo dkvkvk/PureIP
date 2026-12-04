@@ -1,3 +1,4 @@
+import json
 import os
 import tempfile
 import unittest
@@ -38,6 +39,58 @@ class ConfigTests(unittest.TestCase):
         config.save_history([{"query": "2001:db8::1", "kind": "ip"}])
         self.assertEqual(config.load_config(), {"custom_field": "中文"})
         self.assertEqual(config.load_history(), [{"query": "2001:db8::1", "kind": "ip"}])
+
+    @patch.object(config, "_WINDOWS", True)
+    def test_windows_saves_encrypted_key_and_reads_it_back(self):
+        cfg = {"api_key": "fake-key", "topmost": False}
+        with patch.object(config, "protect", return_value="ciphertext") as protect:
+            config.save_config(cfg)
+            protect.assert_called_once_with("fake-key")
+        self.assertEqual(json.loads(self.path.read_text(encoding="utf-8")),
+                         {"api_key_dpapi": "ciphertext", "topmost": False})
+        with patch.object(config, "unprotect", return_value="fake-key") as unprotect:
+            self.assertEqual(config.load_config(), cfg)
+            unprotect.assert_called_once_with("ciphertext")
+
+    @patch.object(config, "_WINDOWS", True)
+    def test_windows_migrates_plaintext_key_when_reading_legacy_config(self):
+        self.path.parent.mkdir()
+        self.path.write_text('{"api_key": "legacy-key", "unknown": 1}', encoding="utf-8-sig")
+        with patch.object(config, "protect", return_value="ciphertext") as protect:
+            self.assertEqual(config.load_config(), {"api_key": "legacy-key", "unknown": 1})
+            protect.assert_called_once_with("legacy-key")
+        self.assertEqual(json.loads(self.path.read_text(encoding="utf-8")),
+                         {"api_key_dpapi": "ciphertext", "unknown": 1})
+
+    @patch.object(config, "_WINDOWS", True)
+    def test_windows_failed_migration_preserves_legacy_config(self):
+        self.path.parent.mkdir()
+        legacy = '{"api_key": "legacy-key"}'
+        self.path.write_text(legacy, encoding="utf-8")
+        with patch.object(config, "protect", side_effect=config.SecretError):
+            self.assertEqual(config.load_config(), {"api_key": "legacy-key"})
+            with self.assertRaises(config.SecretError):
+                config.save_config({"api_key": "replacement"})
+        self.assertEqual(self.path.read_text(encoding="utf-8"), legacy)
+
+    @patch.object(config, "_WINDOWS", True)
+    def test_windows_decryption_failure_ignores_plaintext_and_clears_key_on_save(self):
+        self.path.parent.mkdir()
+        self.path.write_text('{"api_key_dpapi": "invalid", "api_key": "old-key", "extra": 2}',
+                             encoding="utf-8")
+        with patch.object(config, "unprotect", side_effect=config.SecretError):
+            cfg = config.load_config()
+        self.assertEqual(cfg, {"api_key": "", "extra": 2, config.KEY_DECRYPT_FAILED: True})
+        config.save_config(cfg)
+        self.assertEqual(json.loads(self.path.read_text(encoding="utf-8")), {"extra": 2})
+
+    @patch.object(config, "_WINDOWS", False)
+    def test_non_windows_keeps_plaintext_behavior(self):
+        with patch.object(config, "protect") as protect, patch.object(config, "unprotect") as unprotect:
+            config.save_config({"api_key": "fake-key"})
+            self.assertEqual(config.load_config(), {"api_key": "fake-key"})
+            protect.assert_not_called()
+            unprotect.assert_not_called()
 
     def test_failed_replace_keeps_previous_file_and_removes_temp_file(self):
         config.save_config({"topmost": True})

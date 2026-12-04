@@ -4,7 +4,7 @@ from tkinter import filedialog
 
 from .. import __version__
 from ..api import ApiError, BULK_LIMIT, lookup_bulk, lookup_ip
-from ..config import add_history, filter_history
+from ..config import KEY_DECRYPT_FAILED, add_history, filter_history
 from ..export import bulk_rows_to_csv
 from ..formatting import clip
 from ..validate import extract_ips, parse_bulk_input
@@ -343,6 +343,7 @@ class Dialogs:
 
         def save():
             cfg = dict(self.cfg, api_key=entry.get().strip(), clipboard_hint=clipboard_hint.get())
+            cfg.pop(KEY_DECRYPT_FAILED, None)
             if self._save_config(cfg):
                 if not cfg["clipboard_hint"]:
                     self._clear_clipboard_hint()

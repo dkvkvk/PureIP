@@ -1,8 +1,15 @@
 import json
 import os
+import sys
 import tempfile
 import time
 from contextlib import suppress
+
+from .secret import SecretError, protect, unprotect
+
+
+_WINDOWS = sys.platform == "win32"
+KEY_DECRYPT_FAILED = "_api_key_decrypt_failed"
 
 
 def config_dir():
@@ -47,11 +54,31 @@ def _write_json(path, data):
 
 
 def load_config():
-    return _read_json(config_path(), {})
+    cfg = _read_json(config_path(), {})
+    cfg.pop(KEY_DECRYPT_FAILED, None)
+    if not _WINDOWS:
+        return cfg
+    if "api_key_dpapi" in cfg:
+        try:
+            cfg["api_key"] = unprotect(cfg.pop("api_key_dpapi"))
+        except SecretError:
+            cfg["api_key"] = ""
+            cfg[KEY_DECRYPT_FAILED] = True
+    elif "api_key" in cfg:
+        with suppress(OSError):
+            save_config(cfg)
+    return cfg
 
 
 def save_config(cfg):
-    _write_json(config_path(), cfg)
+    data = dict(cfg)
+    data.pop(KEY_DECRYPT_FAILED, None)
+    if _WINDOWS:
+        key = data.pop("api_key", None)
+        data.pop("api_key_dpapi", None)
+        if key:
+            data["api_key_dpapi"] = protect(key)
+    _write_json(config_path(), data)
 
 
 def load_history():
