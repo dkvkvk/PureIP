@@ -130,7 +130,7 @@ python build.py
 
 产物在 `dist/dkly-ip-terminal.exe`。构建前默认运行单元测试，已验证时可用 `python build.py --no-test` 跳过。
 
-GitHub Actions 在 Ubuntu 的 Python 3.8 和 3.12 上运行离线测试，并在 Windows 构建前运行包含真实 DPAPI 和快捷键检查的测试。推送到 `main` 时生成 Actions 构建产物。发布时，将 `dkly_ip/__init__.py` 中的版本号更新并提交，再推送匹配的标签，例如 `v1.3.0`。标签与版本匹配且构建通过后，exe 会上传到该标签的 Release。
+GitHub Actions 在 Ubuntu 的 Python 3.8 和 3.12 上运行离线测试，并在 Windows 构建前运行包含真实 DPAPI 和快捷键检查的测试。推送到 `main` 时生成 Actions 构建产物。发布时，将 `dkly_ip/__init__.py` 中的版本号更新并提交，再推送匹配的标签，例如 `v1.3.1`。标签与版本匹配且构建通过后，exe 会上传到该标签的 Release。
 
 历史版本见 [更新记录](CHANGELOG.md)。
 
