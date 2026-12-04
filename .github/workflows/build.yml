@@ -49,6 +49,9 @@ jobs:
       - name: Verify source compiles
         run: python -m compileall -q ip_terminal.py dkly_ip
 
+      - name: Run Windows tests (including DPAPI and desktop hotkey)
+        run: python -m unittest discover -s tests -v
+
       - name: Smoke test (no window, hits the API)
         run: python ip_terminal.py --selftest 8.8.8.8 1.1.1.1
         continue-on-error: true

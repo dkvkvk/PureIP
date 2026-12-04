@@ -4,10 +4,11 @@ from tkinter import filedialog
 
 from .. import __version__
 from ..api import ApiError, BULK_LIMIT, lookup_bulk, lookup_ip
-from ..config import KEY_DECRYPT_FAILED, add_history, filter_history
+from ..config import KEY_DECRYPT_FAILED, add_history, filter_history, global_hotkey_enabled
 from ..export import bulk_rows_to_csv
 from ..formatting import clip
 from ..validate import extract_ips, parse_bulk_input
+from ..win_hotkey import SUPPORTED as HOTKEY_SUPPORTED
 from .geometry import screen_bounds
 from .theme import ACCENT, BG, CARD, CARD2, DIM, FG, GREEN, LINE, MUTED, RED
 from .widgets import button, card, run_background, set_icon
@@ -338,17 +339,25 @@ class Dialogs:
                        activebackground=BG, activeforeground=FG, selectcolor=CARD2,
                        font=self.f_ui, highlightthickness=0).pack(anchor="w", padx=16)
 
+        global_hotkey = tk.BooleanVar(master=win, value=global_hotkey_enabled(self.cfg))
+        tk.Checkbutton(win, text="全局快捷键唤出 (Ctrl+Alt+I)", variable=global_hotkey,
+                       bg=BG, fg=FG, activebackground=BG, activeforeground=FG, selectcolor=CARD2,
+                       state="normal" if HOTKEY_SUPPORTED else "disabled",
+                       font=self.f_ui, highlightthickness=0).pack(anchor="w", padx=16)
+
         notice = tk.Label(win, bg=BG, font=self.f_ui, anchor="w")
         notice.pack(fill="x", padx=16, pady=(0, 6))
 
         def save():
-            cfg = dict(self.cfg, api_key=entry.get().strip(), clipboard_hint=clipboard_hint.get())
+            cfg = dict(self.cfg, api_key=entry.get().strip(), clipboard_hint=clipboard_hint.get(),
+                       global_hotkey=global_hotkey.get())
             cfg.pop(KEY_DECRYPT_FAILED, None)
             if self._save_config(cfg):
                 if not cfg["clipboard_hint"]:
                     self._clear_clipboard_hint()
                 self._update_mode_hint()
                 win.destroy()
+                self._update_global_hotkey()
             else:
                 notice.configure(text="配置保存失败", fg=RED)
 

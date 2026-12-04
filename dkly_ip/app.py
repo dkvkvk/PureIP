@@ -6,6 +6,7 @@ from . import __version__
 from .config import config_dir
 from .selftest import selftest
 from .ui.main_window import App
+from .winapi import bind
 
 
 MAX_LOG_BYTES = 256 * 1024
@@ -15,11 +16,11 @@ def enable_dpi_awareness():
     if os.name != "nt":
         return
     try:
-        from ctypes import windll
+        from ctypes import c_int, c_long, windll, wintypes
         try:
-            windll.shcore.SetProcessDpiAwareness(1)
+            bind(windll.shcore, "SetProcessDpiAwareness", (c_int,), c_long)(1)
         except Exception:
-            windll.user32.SetProcessDPIAware()
+            bind(windll.user32, "SetProcessDPIAware", (), wintypes.BOOL)()
     except Exception:
         pass
 

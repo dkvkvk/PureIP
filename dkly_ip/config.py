@@ -81,6 +81,10 @@ def save_config(cfg):
     _write_json(config_path(), data)
 
 
+def global_hotkey_enabled(cfg) -> bool:
+    return bool(cfg.get("global_hotkey", True))
+
+
 def load_history():
     return [item for item in _read_json(history_path(), [])
             if isinstance(item, dict) and isinstance(item.get("query"), str) and item["query"]]

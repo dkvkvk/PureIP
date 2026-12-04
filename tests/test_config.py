@@ -92,6 +92,13 @@ class ConfigTests(unittest.TestCase):
             protect.assert_not_called()
             unprotect.assert_not_called()
 
+    def test_global_hotkey_defaults_to_enabled_in_old_config(self):
+        self.path.parent.mkdir()
+        self.path.write_text('{"topmost": false}', encoding="utf-8")
+        self.assertTrue(config.global_hotkey_enabled(config.load_config()))
+        config.save_config({"global_hotkey": False})
+        self.assertFalse(config.global_hotkey_enabled(config.load_config()))
+
     def test_failed_replace_keeps_previous_file_and_removes_temp_file(self):
         config.save_config({"topmost": True})
         with patch("dkly_ip.config.os.replace", side_effect=PermissionError):

@@ -1,11 +1,13 @@
 import os
 import re
 
+from ..winapi import bind
+
 
 def screen_bounds(root):
     if os.name == "nt":
-        from ctypes import windll
-        metric = windll.user32.GetSystemMetrics
+        from ctypes import c_int, windll
+        metric = bind(windll.user32, "GetSystemMetrics", (c_int,), c_int)
         left, top, width, height = (metric(index) for index in (76, 77, 78, 79))
         if width and height:
             return left, top, left + width, top + height

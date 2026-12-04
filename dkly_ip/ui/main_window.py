@@ -1,11 +1,14 @@
+import threading
 import tkinter as tk
 import urllib.parse
 from tkinter import messagebox
 
 from ..api import ApiError, HOST, lookup_dns, lookup_ip
-from ..config import KEY_DECRYPT_FAILED, add_history, load_config, load_history, save_config, save_history
+from ..config import (KEY_DECRYPT_FAILED, add_history, global_hotkey_enabled, load_config,
+                      load_history, save_config, save_history)
 from ..formatting import copy_text, dns_lines, format_tz_offset, summarize
 from ..validate import clipboard_candidate, is_ip, looks_like_host
+from ..win_hotkey import SUPPORTED as HOTKEY_SUPPORTED, GlobalHotkey
 from .dialogs import Dialogs
 from .geometry import restored_geometry, screen_bounds
 from .theme import ACCENT, BG, BLUE, CARD, CARD2, DIM, FG, GREEN, LINE, MUTED, RED, font_factory
@@ -32,6 +35,9 @@ class App(Dialogs):
         self._drag = (0, 0)
         self._dialogs = {}
         self._clipboard_hint = None
+        self._hotkey_pressed = threading.Event()
+        self._hotkey = GlobalHotkey(self._hotkey_pressed.set)
+        self._hotkey_poll = None
 
         root.title("dkly IP Terminal")
         root.overrideredirect(True)
@@ -59,6 +65,7 @@ class App(Dialogs):
         root.bind("<FocusIn>", self._show_clipboard_hint)
         root.protocol("WM_DELETE_WINDOW", self.quit)
         self.entry.focus_set()
+        self._update_global_hotkey()
 
     # -------------------------------------------------- 结构
 
@@ -226,9 +233,46 @@ class App(Dialogs):
             self.entry.focus_set()
 
     def quit(self):
+        self.stop_global_hotkey()
         if not self._save_geometry():
             messagebox.showerror("配置保存失败", "本次窗口设置未能保存。", parent=self.root)
         self.root.destroy()
+
+    def activate(self):
+        self.collapse(False)
+        self.root.deiconify()
+        self.root.lift()
+        self.root.focus_force()
+        self.entry.focus_set()
+        if self.cfg.get("clipboard_hint", True):
+            self._show_clipboard_hint()
+
+    def _update_global_hotkey(self):
+        if not HOTKEY_SUPPORTED:
+            return
+        if not global_hotkey_enabled(self.cfg):
+            self.stop_global_hotkey()
+        elif not self._hotkey.start():
+            message = "全局快捷键 Ctrl+Alt+I 已被占用"
+            if self.cfg.get(KEY_DECRYPT_FAILED):
+                message = self.status.cget("text") + "\n" + message
+            self.set_status(message, ACCENT)
+        elif self._hotkey_poll is None:
+            self._hotkey_poll = self.root.after(50, self._poll_global_hotkey)
+
+    def _poll_global_hotkey(self):
+        # 由 Tk 线程调度，Windows 消息线程只设置 Event。
+        self._hotkey_poll = self.root.after(50, self._poll_global_hotkey)
+        if self._hotkey_pressed.is_set():
+            self._hotkey_pressed.clear()
+            self.activate()
+
+    def stop_global_hotkey(self):
+        if self._hotkey_poll is not None:
+            self.root.after_cancel(self._hotkey_poll)
+            self._hotkey_poll = None
+        self._hotkey.stop()
+        self._hotkey_pressed.clear()
 
     def _save_geometry(self):
         self.root.update_idletasks()
@@ -262,8 +306,8 @@ class App(Dialogs):
         self._clipboard_hint = None
         self._clipboard_prompt.place_forget()
 
-    def _show_clipboard_hint(self, event):
-        if event.widget is not self.root:
+    def _show_clipboard_hint(self, event=None):
+        if event is not None and event.widget is not self.root:
             return
         if self.collapsed or self.entry.get() or not self.cfg.get("clipboard_hint", True):
             self._clear_clipboard_hint()
