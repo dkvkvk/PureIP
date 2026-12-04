@@ -1,9 +1,11 @@
 import os
 import time
 import tkinter as tk
+from queue import Empty
 
 from . import __version__
 from .config import config_dir
+from .instance import Instance
 from .selftest import selftest
 from .ui.main_window import App
 from .winapi import bind
@@ -32,19 +34,28 @@ def main(argv):
     if "--version" in argv:
         print(__version__)
         return 0
-    enable_dpi_awareness()
-    root = tk.Tk()
-    app = App(root)
-    if "--help-window" in argv:
-        root.after(200, app.open_help)
-    if "--bulk" in argv:
-        root.after(200, app.open_bulk)
-    if "--history" in argv:
-        root.after(200, app.open_history)
-    if len(argv) > 1 and argv[1] and not argv[1].startswith("-"):
-        app.entry.insert(0, argv[1])
-        root.after(200, app.run_query)
-    root.mainloop()
+    instance = Instance(config_dir())
+    if not instance.start(argv[1:]):
+        return 0
+    try:
+        enable_dpi_awareness()
+        root = tk.Tk()
+        app = App(root)
+
+        def poll_launches():
+            try:
+                args = instance.requests.get_nowait()
+            except Empty:
+                pass
+            else:
+                app.handle_launch(args, activate=True)
+            root.after(50, poll_launches)
+
+        root.after(200, app.handle_launch, argv[1:])
+        root.after(200, poll_launches)
+        root.mainloop()
+    finally:
+        instance.close()
     return 0
 
 

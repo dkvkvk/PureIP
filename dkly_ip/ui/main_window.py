@@ -1,6 +1,7 @@
 import threading
 import tkinter as tk
 import urllib.parse
+from collections import deque
 from tkinter import messagebox
 
 from ..api import ApiError, HOST, lookup_dns, lookup_ip
@@ -35,6 +36,7 @@ class App(Dialogs):
         self._drag = (0, 0)
         self._dialogs = {}
         self._clipboard_hint = None
+        self._launch_queries = deque()
         self._hotkey_pressed = threading.Event()
         self._hotkey = GlobalHotkey(self._hotkey_pressed.set)
         self._hotkey_poll = None
@@ -247,6 +249,22 @@ class App(Dialogs):
         if self.cfg.get("clipboard_hint", True):
             self._show_clipboard_hint()
 
+    def handle_launch(self, args, *, activate=False):
+        if activate:
+            self.activate()
+        for flag, open_dialog in (("--help-window", self.open_help), ("--bulk", self.open_bulk),
+                                  ("--history", self.open_history)):
+            if flag in args:
+                open_dialog()
+        if args and args[0] and not args[0].startswith("-"):
+            self._launch_queries.append(args[0])
+            self._run_next_launch_query()
+
+    def _run_next_launch_query(self):
+        if not self.busy and self._launch_queries:
+            self._query_text.set(self._launch_queries.popleft())
+            self.run_query()
+
     def _update_global_hotkey(self):
         if not HOTKEY_SUPPORTED:
             return
@@ -352,6 +370,7 @@ class App(Dialogs):
                 code = error.code if isinstance(error, ApiError) else "UNKNOWN"
                 result = {"kind": "error", "query": query, "error": str(error), "code": code}
             self._render(result)
+            self._run_next_launch_query()
 
         run_background(self.root, self.root, work, done)
 
