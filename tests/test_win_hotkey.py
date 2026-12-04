@@ -1,4 +1,6 @@
 import queue
+import subprocess
+import sys
 import threading
 import unittest
 from unittest.mock import Mock, patch
@@ -7,6 +9,13 @@ from dkly_ip import win_hotkey
 
 
 class HotkeyTests(unittest.TestCase):
+    def test_windows_modules_import_without_wintypes(self):
+        # Python 3.8.6 on POSIX does not support importing ctypes.wintypes.
+        subprocess.run([sys.executable, "-c",
+                        "import sys; sys.modules['ctypes.wintypes'] = None; "
+                        "from dkly_ip import app, config, instance, secret, win_hotkey"],
+                       check=True, timeout=5)
+
     @patch.object(win_hotkey, "SUPPORTED", False)
     @patch.object(win_hotkey, "_HotkeyAPI")
     def test_non_windows_does_not_load_win32_apis(self, api):

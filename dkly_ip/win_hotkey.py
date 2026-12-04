@@ -3,7 +3,6 @@
 import ctypes
 import sys
 import threading
-from ctypes import wintypes
 
 from .winapi import bind
 
@@ -16,16 +15,22 @@ WM_HOTKEY = 0x0312
 WM_QUIT = 0x0012
 
 
+class _Point(ctypes.Structure):
+    _fields_ = [("x", ctypes.c_int32), ("y", ctypes.c_int32)]
+
+
 class _Message(ctypes.Structure):
     _fields_ = [
-        ("hwnd", wintypes.HWND), ("message", wintypes.UINT),
-        ("wParam", wintypes.WPARAM), ("lParam", wintypes.LPARAM),
-        ("time", wintypes.DWORD), ("pt", wintypes.POINT), ("lPrivate", wintypes.DWORD),
+        ("hwnd", ctypes.c_void_p), ("message", ctypes.c_uint32),
+        ("wParam", ctypes.c_size_t), ("lParam", ctypes.c_ssize_t),
+        ("time", ctypes.c_uint32), ("pt", _Point), ("lPrivate", ctypes.c_uint32),
     ]
 
 
 class _HotkeyAPI:
     def __init__(self):
+        from ctypes import wintypes
+
         user32 = ctypes.WinDLL("user32")
         kernel32 = ctypes.WinDLL("kernel32")
         msg_ptr = ctypes.POINTER(_Message)

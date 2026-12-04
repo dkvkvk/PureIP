@@ -10,7 +10,6 @@ import sys
 import threading
 import time
 from contextlib import suppress
-from ctypes import wintypes
 from queue import Full, Queue
 
 from .config import _read_json, _write_json
@@ -31,6 +30,8 @@ class InstanceError(OSError):
 
 def _try_lock(directory):
     if sys.platform == "win32":
+        from ctypes import wintypes
+
         kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
         create = bind(kernel32, "CreateMutexW",
                       (ctypes.c_void_p, wintypes.BOOL, wintypes.LPCWSTR), wintypes.HANDLE)

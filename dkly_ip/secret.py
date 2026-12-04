@@ -3,7 +3,6 @@
 import base64
 import ctypes
 import sys
-from ctypes import wintypes
 
 from .winapi import bind
 
@@ -16,12 +15,14 @@ class SecretError(OSError):
 
 
 class _DataBlob(ctypes.Structure):
-    _fields_ = [("cbData", wintypes.DWORD), ("pbData", ctypes.POINTER(wintypes.BYTE))]
+    _fields_ = [("cbData", ctypes.c_uint32), ("pbData", ctypes.POINTER(ctypes.c_ubyte))]
 
 
 def _crypt(data, *, decrypt):
     if sys.platform != "win32":
         raise SecretError("DPAPI 仅在 Windows 上可用")
+
+    from ctypes import wintypes
 
     try:
         crypt32 = ctypes.WinDLL("crypt32", use_last_error=True)
@@ -37,7 +38,7 @@ def _crypt(data, *, decrypt):
         raise SecretError("无法加载 Windows DPAPI") from exc
 
     buffer = ctypes.create_string_buffer(data)
-    source = _DataBlob(len(data), ctypes.cast(buffer, ctypes.POINTER(wintypes.BYTE)))
+    source = _DataBlob(len(data), ctypes.cast(buffer, ctypes.POINTER(ctypes.c_ubyte)))
     result = _DataBlob()
     try:
         if not crypt(ctypes.byref(source), None, None, None, None, CRYPTPROTECT_UI_FORBIDDEN,
