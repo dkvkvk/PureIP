@@ -8,7 +8,9 @@
 
 ## 特性
 
-- **两种查询自动识别**：输入 IP → 地理位置卡；输入域名 → DNS 记录
+- **出口纯净度监视与状态图标**：绿色对勾（纯净）、黄色感叹号（机房托管/中继）、红色感叹号（VPN/代理/Tor/威胁/滥用）；启动自动检测本机出口，支持定时巡检、变更提示与收起态状态条
+- **Windows 系统托盘**：托盘同步显示红/黄/绿状态图标与悬停摘要，右键可一键检测或复制本机 IP，支持出口变红气泡提醒与关闭隐藏到托盘
+- **两种查询自动识别**：输入 IP → 地理位置卡 + 纯净度结论；输入域名 → DNS 记录
 - **剪贴板提示**：切回窗口时，空输入框可提示剪贴板中的 IP 或域名，按回车查询
 - **窗口唤出**：同一配置目录只运行一个窗口，重复启动会转发查询或弹窗指令。Windows 支持全局快捷键 Ctrl+Alt+I
 - **批量查询**：一次查最多 10 个 IP，支持从日志提取 IPv4 和 IPv6，可导出 Excel 兼容的 CSV
@@ -17,7 +19,7 @@
 - **免 key 也能用**：支持 IP、DNS 和逐个批量查询。免费 API key 提供完整字段、DNS 额度和批量端点
 - **匿名/风险标记**：VPN、代理、Tor、机房托管、中继、威胁、滥用，一眼看清
 - **本地设置**：保存窗口位置与展开尺寸、置顶状态和 API key。Windows 使用 DPAPI 加密本地 API key
-- **零依赖**：纯 Python 标准库（tkinter + urllib），不需要 pip install
+- **零依赖**：纯 Python 标准库（tkinter + urllib + ctypes），不需要 pip install
 - **绿色版**：单文件 exe 由 GitHub Actions 自动构建，下载即用
 
 ## 下载
@@ -74,7 +76,11 @@ python ip_terminal.py --version  # 查看版本
   "topmost": true,
   "geometry": "470x400+2040+120",
   "clipboard_hint": true,
-  "global_hotkey": true
+  "global_hotkey": true,
+  "auto_check_self": true,
+  "alert_on_risk": true,
+  "close_to_tray": false,
+  "monitor_interval": 0
 }
 ```
 
