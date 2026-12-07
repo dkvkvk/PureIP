@@ -21,7 +21,10 @@ def main():
         subprocess.check_call([sys.executable, "-m", "unittest", "discover", "-s", "tests"], cwd=HERE)
 
     icon = os.path.join(HERE, "icon.ico")
-    if not os.path.exists(icon):
+    assets = os.path.join(HERE, "assets")
+    status_icons = [os.path.join(assets, name)
+                    for name in ("icon_clean.ico", "icon_warn.ico", "icon_risk.ico")]
+    if not os.path.exists(icon) or not all(os.path.exists(p) for p in status_icons):
         subprocess.check_call([sys.executable, "gen_icon.py"], cwd=HERE)
     # 用相对路径给脚本（避开含中文的绝对路径），图标用绝对路径（PyInstaller 需要）。
     args = [
@@ -30,6 +33,7 @@ def main():
         "--name", NAME,
         "--icon", icon,
         "--add-data", os.pathsep.join((icon, ".")),
+        "--add-data", os.pathsep.join((assets, "assets")),
         "--distpath", "dist",
         "--workpath", "build",
         "--specpath", "build",
