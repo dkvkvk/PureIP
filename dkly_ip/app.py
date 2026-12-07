@@ -51,7 +51,7 @@ def main(argv):
                 app.handle_launch(args, activate=True)
             root.after(50, poll_launches)
 
-        root.after(200, app.handle_launch, argv[1:])
+        root.after(200, lambda: app.handle_launch(argv[1:], initial=True))
         root.after(200, poll_launches)
         root.mainloop()
     finally:

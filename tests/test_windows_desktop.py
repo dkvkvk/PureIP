@@ -104,3 +104,45 @@ class WindowsDesktopTests(unittest.TestCase):
         self.assertIn("全局快捷键 Ctrl+Alt+I 已被占用", conflicting.status.cget("text"))
         conflicting.quit()
         self.assertFalse((self.path.parent / "error.log").exists())
+
+    def test_status_badges_collapsed_summary_and_monitor_settings(self):
+        config.save_config({"clipboard_hint": False, "global_hotkey": False})
+        app = self.start_app()
+
+        clean_info = {
+            "ip": "203.0.113.8", "type": "IPv4", "cc": "JP", "country": "Japan",
+            "city": "Tokyo", "conn_type": "isp", "source": "keyless",
+            "sec": {"vpn": False, "proxy": False, "tor": False, "hosting": False},
+        }
+        app._render({"kind": "ip", "query": "", "data": clean_info, "self_check": True})
+        self.assertEqual(app.card_badge.level, "clean")
+        self.assertEqual(app.bar_badge.level, "clean")
+        self.assertIn("出口纯净", app.verdict_label.cget("text"))
+
+        app.collapse(True)
+        self.assertIn("JP", app.title_label.cget("text"))
+        self.assertIn("203.0.113.8", app.title_label.cget("text"))
+
+        warn_info = dict(clean_info, ip="1.1.1.1", cc="AU", conn_type="hosting",
+                         sec={"vpn": False, "proxy": False, "tor": False, "hosting": True})
+        app._render({"kind": "ip", "query": "", "data": warn_info, "self_check": True})
+        self.assertEqual(app.card_badge.level, "warn")
+        self.assertEqual(app.bar_badge.level, "warn")
+
+        risk_info = dict(clean_info, ip="198.51.100.5", cc="US",
+                         sec={"vpn": True, "proxy": False, "tor": False, "hosting": True})
+        app._render({"kind": "ip", "query": "", "data": risk_info, "self_check": True})
+        self.assertEqual(app.card_badge.level, "risk")
+        self.assertEqual(app.bar_badge.level, "risk")
+        self.assertIn("VPN", app.verdict_label.cget("text"))
+        self.assertIn("出口已变更", app.status.cget("text"))
+
+        app.open_settings()
+        dialog = app._dialogs["设置"]
+        self.find_widget(dialog, tk.Radiobutton, "5 分钟").invoke()
+        self.find_widget(dialog, tk.Button, "保存").invoke()
+        self.assertEqual(config.load_config()["monitor_interval"], 300)
+        self.assertIsNotNone(app._monitor_job)
+        app.quit()
+        self.assertIsNone(app._monitor_job)
+        self.assertFalse((self.path.parent / "error.log").exists())

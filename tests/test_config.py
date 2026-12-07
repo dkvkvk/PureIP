@@ -133,3 +133,12 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(config.filter_history(items, " \t"), items)
         self.assertEqual(config.filter_history(items, "unknown"), [])
         self.assertEqual(config.filter_history([], "unknown"), [])
+
+    def test_monitor_and_tray_defaults_and_validation(self):
+        self.assertTrue(config.auto_check_self_enabled({}))
+        self.assertTrue(config.alert_on_risk_enabled({}))
+        self.assertFalse(config.close_to_tray_enabled({}))
+        self.assertEqual(config.monitor_interval_seconds({}), 0)
+        self.assertEqual(config.monitor_interval_seconds({"monitor_interval": 300}), 300)
+        self.assertEqual(config.monitor_interval_seconds({"monitor_interval": 999}), 0)
+        self.assertEqual(config.monitor_interval_seconds({"monitor_interval": True}), 0)

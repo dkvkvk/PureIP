@@ -81,8 +81,28 @@ def save_config(cfg):
     _write_json(config_path(), data)
 
 
+MONITOR_INTERVALS = (0, 60, 300, 900)
+
+
 def global_hotkey_enabled(cfg) -> bool:
     return bool(cfg.get("global_hotkey", True))
+
+
+def auto_check_self_enabled(cfg) -> bool:
+    return bool(cfg.get("auto_check_self", True))
+
+
+def monitor_interval_seconds(cfg) -> int:
+    value = cfg.get("monitor_interval", 0)
+    return value if type(value) is int and value in MONITOR_INTERVALS else 0
+
+
+def alert_on_risk_enabled(cfg) -> bool:
+    return bool(cfg.get("alert_on_risk", True))
+
+
+def close_to_tray_enabled(cfg) -> bool:
+    return bool(cfg.get("close_to_tray", False))
 
 
 def load_history():

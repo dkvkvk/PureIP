@@ -4,11 +4,14 @@ from tkinter import filedialog
 
 from .. import __version__
 from ..api import ApiError, BULK_LIMIT, lookup_bulk, lookup_ip
-from ..config import KEY_DECRYPT_FAILED, add_history, filter_history, global_hotkey_enabled
+from ..config import (KEY_DECRYPT_FAILED, add_history, alert_on_risk_enabled,
+                      auto_check_self_enabled, close_to_tray_enabled, filter_history,
+                      global_hotkey_enabled, monitor_interval_seconds)
 from ..export import bulk_rows_to_csv
 from ..formatting import clip
 from ..validate import extract_ips, parse_bulk_input
 from ..win_hotkey import SUPPORTED as HOTKEY_SUPPORTED
+from ..win_tray import SUPPORTED as TRAY_SUPPORTED
 from .geometry import screen_bounds
 from .theme import ACCENT, BG, CARD, CARD2, DIM, FG, GREEN, LINE, MUTED, RED
 from .widgets import button, card, run_background, set_icon
@@ -280,8 +283,14 @@ class Dialogs:
         text.configure(yscrollcommand=scroll.set)
 
         help_text = (
+            "【出口纯净度与状态图标】\n"
+            "· 绿色对勾：出口纯净（无 VPN/代理/Tor/托管/威胁标记）\n"
+            "· 黄色感叹号：仅命中机房托管或中继（注意）\n"
+            "· 红色感叹号：命中 VPN / 代理 / Tor / 威胁 / 滥用，或检测失败\n"
+            "· 点输入框旁「本机」可随时检测当前出口；收起为标题条时直接显示出口摘要\n"
+            "· Windows 托盘同步显示红/黄/绿状态图标，右键可快速检测或复制本机 IP\n\n"
             "【怎么查】\n"
-            "· 输入 IP（如 8.8.8.8）→ 地理位置卡片：国家/城市/ASN/ISP/时区 + VPN·代理·Tor·托管标记\n"
+            "· 输入 IP（如 8.8.8.8）→ 地理位置卡片 + 纯净度结论\n"
             "· 输入域名（如 github.com）→ DNS 记录：A/AAAA/MX/NS/TXT 等\n"
             "· 留空直接查询 → 查本机公网 IP\n"
             "· 回车或点「查询」执行\n"
@@ -349,12 +358,47 @@ class Dialogs:
                        state="normal" if HOTKEY_SUPPORTED else "disabled",
                        font=self.f_ui, highlightthickness=0).pack(anchor="w", padx=16)
 
+        auto_check_self = tk.BooleanVar(master=win, value=auto_check_self_enabled(self.cfg))
+        tk.Checkbutton(win, text="启动时自动检测本机出口 IP", variable=auto_check_self,
+                       bg=BG, fg=FG, activebackground=BG, activeforeground=FG, selectcolor=CARD2,
+                       font=self.f_ui, highlightthickness=0).pack(anchor="w", padx=16)
+
+        alert_on_risk = tk.BooleanVar(master=win, value=alert_on_risk_enabled(self.cfg))
+        tk.Checkbutton(win, text="出口变红时发送提醒", variable=alert_on_risk,
+                       bg=BG, fg=FG, activebackground=BG, activeforeground=FG, selectcolor=CARD2,
+                       font=self.f_ui, highlightthickness=0).pack(anchor="w", padx=16)
+
+        close_to_tray = tk.BooleanVar(master=win, value=close_to_tray_enabled(self.cfg))
+        tk.Checkbutton(win, text="点关闭按钮 (✕) 隐藏到托盘", variable=close_to_tray,
+                       bg=BG, fg=FG, activebackground=BG, activeforeground=FG, selectcolor=CARD2,
+                       state="normal" if TRAY_SUPPORTED else "disabled",
+                       font=self.f_ui, highlightthickness=0).pack(anchor="w", padx=16)
+
+        interval_row = tk.Frame(win, bg=BG)
+        interval_row.pack(fill="x", padx=16, pady=(6, 2))
+        tk.Label(interval_row, text="定时巡检：", bg=BG, fg=MUTED, font=self.f_ui).pack(side="left")
+        monitor_interval = tk.IntVar(master=win, value=monitor_interval_seconds(self.cfg))
+        for label, secs in (("关闭", 0), ("1 分钟", 60), ("5 分钟", 300), ("15 分钟", 900)):
+            tk.Radiobutton(
+                interval_row, text=label, variable=monitor_interval, value=secs,
+                bg=BG, fg=FG, activebackground=BG, activeforeground=FG, selectcolor=CARD2,
+                font=self.f_ui, highlightthickness=0,
+            ).pack(side="left", padx=(4, 2))
+
         notice = tk.Label(win, bg=BG, font=self.f_ui, anchor="w")
         notice.pack(fill="x", padx=16, pady=(0, 6))
 
         def save():
-            cfg = dict(self.cfg, api_key=entry.get().strip(), clipboard_hint=clipboard_hint.get(),
-                       global_hotkey=global_hotkey.get())
+            cfg = dict(
+                self.cfg,
+                api_key=entry.get().strip(),
+                clipboard_hint=clipboard_hint.get(),
+                global_hotkey=global_hotkey.get(),
+                auto_check_self=auto_check_self.get(),
+                alert_on_risk=alert_on_risk.get(),
+                close_to_tray=close_to_tray.get(),
+                monitor_interval=monitor_interval.get(),
+            )
             cfg.pop(KEY_DECRYPT_FAILED, None)
             if self._save_config(cfg):
                 if not cfg["clipboard_hint"]:
@@ -362,6 +406,7 @@ class Dialogs:
                 self._update_mode_hint()
                 win.destroy()
                 self._update_global_hotkey()
+                self._schedule_monitor()
             else:
                 notice.configure(text="配置保存失败", fg=RED)
 
