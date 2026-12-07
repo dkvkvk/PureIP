@@ -1,5 +1,9 @@
 # 更新记录
 
+## 1.5.4
+
+- 增强弱网与代理节点波动下的连接稳定性：对 `TLS/SSL connection has been closed (EOF)`、`SSLError` 及连接重置等瞬时错误自动重试最多 2 次。
+
 ## 1.5.3
 
 - 修复 Windows 顶层窗口圆角与圆形悬浮球仍有正方形外框的问题：改用 `GetAncestor(GA_ROOT)` 裁切真正的顶层 HWND，并在悬浮球模式下启用 `-transparentcolor` 透明背景抠图。

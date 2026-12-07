@@ -138,13 +138,14 @@ class ApiTests(unittest.TestCase):
         self.assertTrue(all(error and "网络不通" in error for _, _, error in result[1:]))
         self.assertEqual(self.urlopen.call_count, 2)
 
-    def test_retries_once_on_transient_ssl_eof(self):
+    def test_retries_on_transient_ssl_eof(self):
         import ssl
 
-        eof = URLError(ssl.SSLEOFError("EOF occurred in violation of protocol"))
+        eof1 = URLError(ssl.SSLEOFError("EOF occurred in violation of protocol"))
+        eof2 = URLError("TLS/SSL connection has been closed (EOF) (_ssl.c:1010)")
         payload = json.dumps(fixture("keyless")).encode("utf-8")
-        self.urlopen.side_effect = [eof, io.BytesIO(payload)]
+        self.urlopen.side_effect = [eof1, eof2, io.BytesIO(payload)]
         with patch("dkly_ip.api.time.sleep"):
             info = api.lookup_ip("203.0.113.15")
         self.assertEqual(info["org"], "Example Network")
-        self.assertEqual(self.urlopen.call_count, 2)
+        self.assertEqual(self.urlopen.call_count, 3)

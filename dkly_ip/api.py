@@ -46,11 +46,16 @@ def _ssl_context():
     return ctx
 
 
-def _is_transient_ssl_eof(exc) -> bool:
+def _is_transient_transport_error(exc) -> bool:
     reason = exc.reason if isinstance(exc, urllib.error.URLError) else exc
-    if isinstance(reason, ssl.SSLEOFError):
+    if isinstance(reason, ssl.SSLCertVerificationError):
+        return False
+    if isinstance(reason, (ssl.SSLError, ConnectionResetError, ConnectionAbortedError,
+                           BrokenPipeError, http.client.RemoteDisconnected)):
         return True
-    return "UNEXPECTED_EOF_WHILE_READING" in str(reason)
+    text = str(reason)
+    return ("EOF" in text or "UNEXPECTED_EOF" in text
+            or "No such file or directory" in text)
 
 
 def _request(method, url, body=None, key=None):
@@ -64,7 +69,7 @@ def _request(method, url, body=None, key=None):
     request = urllib.request.Request(url, data=encoded, headers=headers, method=method)
     ctx = _ssl_context()
     raw = ""
-    for attempt in range(2):
+    for attempt in range(3):
         try:
             with urllib.request.urlopen(request, timeout=TIMEOUT, context=ctx) as response:
                 raw = response.read().decode("utf-8", "replace")
@@ -83,20 +88,20 @@ def _request(method, url, body=None, key=None):
         except urllib.error.URLError as exc:
             if isinstance(exc.reason, socket.timeout):
                 raise ApiError("请求超时", "TIMEOUT") from exc
-            if attempt == 0 and _is_transient_ssl_eof(exc):
-                time.sleep(0.25)
+            if attempt < 2 and _is_transient_transport_error(exc):
+                time.sleep(0.25 * (attempt + 1))
                 continue
-            if _is_transient_ssl_eof(exc):
-                raise ApiError("TLS 连接被中断（代理节点异常或正在切换，请重试）", "NETWORK") from exc
+            if _is_transient_transport_error(exc):
+                raise ApiError("TLS 连接被中断（代理节点不稳定，请重试或切换节点）", "NETWORK") from exc
             raise ApiError("网络不通：%s" % (exc.reason,), "NETWORK") from exc
         except socket.timeout as exc:
             raise ApiError("请求超时", "TIMEOUT") from exc
         except (OSError, http.client.HTTPException) as exc:
-            if attempt == 0 and _is_transient_ssl_eof(exc):
-                time.sleep(0.25)
+            if attempt < 2 and _is_transient_transport_error(exc):
+                time.sleep(0.25 * (attempt + 1))
                 continue
-            if _is_transient_ssl_eof(exc):
-                raise ApiError("TLS 连接被中断（代理节点异常或正在切换，请重试）", "NETWORK") from exc
+            if _is_transient_transport_error(exc):
+                raise ApiError("TLS 连接被中断（代理节点不稳定，请重试或切换节点）", "NETWORK") from exc
             raise ApiError("网络不通：%s" % exc, "NETWORK") from exc
 
     try:
