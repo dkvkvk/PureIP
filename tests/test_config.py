@@ -136,6 +136,8 @@ class ConfigTests(unittest.TestCase):
 
     def test_monitor_and_tray_defaults_and_validation(self):
         self.assertTrue(config.auto_check_self_enabled({}))
+        self.assertTrue(config.auto_shrink_orb_enabled({}))
+        self.assertFalse(config.auto_shrink_orb_enabled({"auto_shrink_orb": False}))
         self.assertTrue(config.alert_on_risk_enabled({}))
         self.assertFalse(config.close_to_tray_enabled({}))
         self.assertEqual(config.monitor_interval_seconds({}), 0)

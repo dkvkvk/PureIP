@@ -111,6 +111,10 @@ def close_to_tray_enabled(cfg) -> bool:
     return bool(cfg.get("close_to_tray", False))
 
 
+def auto_shrink_orb_enabled(cfg) -> bool:
+    return bool(cfg.get("auto_shrink_orb", True))
+
+
 def load_history():
     return [item for item in _read_json(history_path(), [])
             if isinstance(item, dict) and isinstance(item.get("query"), str) and item["query"]]

@@ -5,8 +5,8 @@ from tkinter import filedialog
 from .. import __version__
 from ..api import ApiError, BULK_LIMIT, lookup_bulk, lookup_ip
 from ..config import (KEY_DECRYPT_FAILED, add_history, alert_on_risk_enabled,
-                      auto_check_self_enabled, close_to_tray_enabled, filter_history,
-                      global_hotkey_enabled, monitor_interval_seconds)
+                      auto_check_self_enabled, auto_shrink_orb_enabled, close_to_tray_enabled,
+                      filter_history, global_hotkey_enabled, monitor_interval_seconds)
 from ..export import bulk_rows_to_csv
 from ..formatting import clip
 from ..validate import extract_ips, parse_bulk_input
@@ -364,6 +364,11 @@ class Dialogs:
                        bg=BG, fg=FG, activebackground=BG, activeforeground=FG, selectcolor=CARD2,
                        font=self.f_ui, highlightthickness=0).pack(anchor="w", padx=16)
 
+        auto_shrink_orb = tk.BooleanVar(master=win, value=auto_shrink_orb_enabled(self.cfg))
+        tk.Checkbutton(win, text="失去焦点时自动缩成悬浮球", variable=auto_shrink_orb,
+                       bg=BG, fg=FG, activebackground=BG, activeforeground=FG, selectcolor=CARD2,
+                       font=self.f_ui, highlightthickness=0).pack(anchor="w", padx=16)
+
         alert_on_risk = tk.BooleanVar(master=win, value=alert_on_risk_enabled(self.cfg))
         tk.Checkbutton(win, text="出口变红时发送提醒", variable=alert_on_risk,
                        bg=BG, fg=FG, activebackground=BG, activeforeground=FG, selectcolor=CARD2,
@@ -396,6 +401,7 @@ class Dialogs:
                 clipboard_hint=clipboard_hint.get(),
                 global_hotkey=global_hotkey.get(),
                 auto_check_self=auto_check_self.get(),
+                auto_shrink_orb=auto_shrink_orb.get(),
                 alert_on_risk=alert_on_risk.get(),
                 close_to_tray=close_to_tray.get(),
                 monitor_interval=monitor_interval.get(),

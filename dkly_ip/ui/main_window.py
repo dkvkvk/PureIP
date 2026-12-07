@@ -7,9 +7,9 @@ from tkinter import messagebox
 
 from ..api import ApiError, HOST, lookup_dns, lookup_ip
 from ..config import (KEY_DECRYPT_FAILED, add_history, alert_on_risk_enabled,
-                      auto_check_self_enabled, close_to_tray_enabled, global_hotkey_enabled,
-                      load_config, load_history, monitor_interval_seconds, save_config,
-                      save_history, theme_name)
+                      auto_check_self_enabled, auto_shrink_orb_enabled, close_to_tray_enabled,
+                      global_hotkey_enabled, load_config, load_history, monitor_interval_seconds,
+                      save_config, save_history, theme_name)
 from ..formatting import copy_text, dns_lines, format_tz_offset, summarize
 from ..status import (CONN_LABEL, STATUS_BUSY, STATUS_CLEAN, STATUS_IDLE, STATUS_RISK,
                       STATUS_WARN, assess_ip, detect_egress_change, format_bar_summary,
@@ -51,6 +51,8 @@ class App(Dialogs):
         self._egress = None
         self._showing_self = False
         self._shape_key = None
+        self._shrink_job = None
+        self._menu_open = False
 
         root.title("dkly IP Terminal")
         root.overrideredirect(True)
@@ -79,7 +81,10 @@ class App(Dialogs):
         self._build()
         self._apply_theme()
         root.bind("<Escape>", lambda e: self.collapse(True))
-        root.bind("<FocusIn>", self._show_clipboard_hint)
+        root.bind("<FocusIn>", self._on_focus_in)
+        root.bind("<FocusOut>", self._on_focus_out)
+        root.bind("<Activate>", lambda e: self._cancel_auto_shrink())
+        root.bind("<Deactivate>", self._on_focus_out)
         root.protocol("WM_DELETE_WINDOW", self.quit)
         self.entry.focus_set()
         self._update_global_hotkey()
@@ -452,9 +457,11 @@ class App(Dialogs):
         menu.add_command(label="切换配色 (%s)" % p["name"], command=self.cycle_theme)
         menu.add_separator()
         menu.add_command(label="退出", command=self.quit)
+        self._menu_open = True
         try:
             menu.tk_popup(event.x_root, event.y_root)
         finally:
+            self._menu_open = False
             menu.grab_release()
 
     def _start_tray(self):
@@ -563,7 +570,39 @@ class App(Dialogs):
         self._refresh_bar_title()
         self.root.after_idle(self._sync_window_shape)
 
+    def _cancel_auto_shrink(self):
+        if self._shrink_job is not None:
+            self.root.after_cancel(self._shrink_job)
+            self._shrink_job = None
+
+    def _on_focus_in(self, event=None):
+        self._cancel_auto_shrink()
+        self._show_clipboard_hint(event)
+
+    def _on_focus_out(self, event=None):
+        if event is not None and event.widget is not self.root:
+            return
+        if self.collapsed or not auto_shrink_orb_enabled(self.cfg):
+            return
+        self._cancel_auto_shrink()
+        self._shrink_job = self.root.after(350, self._maybe_auto_shrink)
+
+    def _maybe_auto_shrink(self):
+        self._shrink_job = None
+        if self.collapsed or not auto_shrink_orb_enabled(self.cfg):
+            return
+        if self._menu_open or self._dialogs:
+            return
+        try:
+            focused = self.root.focus_displayof()
+        except tk.TclError:
+            focused = None
+        if focused is not None:
+            return
+        self.collapse(True)
+
     def quit(self):
+        self._cancel_auto_shrink()
         self.stop_monitor()
         self.stop_global_hotkey()
         self.stop_tray()
@@ -1008,9 +1047,11 @@ class App(Dialogs):
                              command=lambda: self._open_url(HOST + "/" + urllib.parse.quote(ip)))
         else:
             menu.add_command(label="复制结果", command=self.copy_result)
+        self._menu_open = True
         try:
             menu.tk_popup(event.x_root, event.y_root)
         finally:
+            self._menu_open = False
             menu.grab_release()
 
     def _open_url(self, url):
