@@ -1,6 +1,8 @@
 import http.client
 import json
 import socket
+import ssl
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -37,6 +39,20 @@ def _response_error(body, message, code):
     return ApiError(str(message or code), str(code))
 
 
+def _ssl_context():
+    ctx = ssl.create_default_context()
+    # OpenSSL 3（Python 3.12）在部分代理/节点非正常关闭 TLS 时会抛 UNEXPECTED_EOF_WHILE_READING
+    ctx.options |= getattr(ssl, "OP_IGNORE_UNEXPECTED_EOF", 0)
+    return ctx
+
+
+def _is_transient_ssl_eof(exc) -> bool:
+    reason = exc.reason if isinstance(exc, urllib.error.URLError) else exc
+    if isinstance(reason, ssl.SSLEOFError):
+        return True
+    return "UNEXPECTED_EOF_WHILE_READING" in str(reason)
+
+
 def _request(method, url, body=None, key=None):
     headers = {"User-Agent": UA, "Accept": "application/json"}
     if key:
@@ -46,28 +62,42 @@ def _request(method, url, body=None, key=None):
         encoded = json.dumps(body).encode("utf-8")
         headers["Content-Type"] = "application/json"
     request = urllib.request.Request(url, data=encoded, headers=headers, method=method)
-    try:
-        with urllib.request.urlopen(request, timeout=TIMEOUT) as response:
-            raw = response.read().decode("utf-8", "replace")
-    except urllib.error.HTTPError as exc:
-        with exc:
-            try:
-                raw = exc.read().decode("utf-8", "replace")
-            except (OSError, http.client.HTTPException):
-                raw = ""
+    ctx = _ssl_context()
+    raw = ""
+    for attempt in range(2):
         try:
-            error = json.loads(raw)
-        except ValueError:
-            error = raw
-        raise _response_error(error, "HTTP %s" % exc.code, "HTTP_%s" % exc.code) from exc
-    except urllib.error.URLError as exc:
-        if isinstance(exc.reason, socket.timeout):
+            with urllib.request.urlopen(request, timeout=TIMEOUT, context=ctx) as response:
+                raw = response.read().decode("utf-8", "replace")
+            break
+        except urllib.error.HTTPError as exc:
+            with exc:
+                try:
+                    raw = exc.read().decode("utf-8", "replace")
+                except (OSError, http.client.HTTPException):
+                    raw = ""
+            try:
+                error = json.loads(raw)
+            except ValueError:
+                error = raw
+            raise _response_error(error, "HTTP %s" % exc.code, "HTTP_%s" % exc.code) from exc
+        except urllib.error.URLError as exc:
+            if isinstance(exc.reason, socket.timeout):
+                raise ApiError("请求超时", "TIMEOUT") from exc
+            if attempt == 0 and _is_transient_ssl_eof(exc):
+                time.sleep(0.25)
+                continue
+            if _is_transient_ssl_eof(exc):
+                raise ApiError("TLS 连接被中断（代理节点异常或正在切换，请重试）", "NETWORK") from exc
+            raise ApiError("网络不通：%s" % (exc.reason,), "NETWORK") from exc
+        except socket.timeout as exc:
             raise ApiError("请求超时", "TIMEOUT") from exc
-        raise ApiError("网络不通：%s" % (exc.reason,), "NETWORK") from exc
-    except socket.timeout as exc:
-        raise ApiError("请求超时", "TIMEOUT") from exc
-    except (OSError, http.client.HTTPException) as exc:
-        raise ApiError("网络不通：%s" % exc, "NETWORK") from exc
+        except (OSError, http.client.HTTPException) as exc:
+            if attempt == 0 and _is_transient_ssl_eof(exc):
+                time.sleep(0.25)
+                continue
+            if _is_transient_ssl_eof(exc):
+                raise ApiError("TLS 连接被中断（代理节点异常或正在切换，请重试）", "NETWORK") from exc
+            raise ApiError("网络不通：%s" % exc, "NETWORK") from exc
 
     try:
         result = json.loads(raw)

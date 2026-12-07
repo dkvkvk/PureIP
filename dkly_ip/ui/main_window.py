@@ -282,6 +282,8 @@ class App(Dialogs):
         self.info_frame.pack(fill="x", padx=14, pady=(10, 0))
 
         self._info_key_labels = []
+        self.error_label = tk.Label(self.info_frame, text="", bg=p["card"], fg=p["red"],
+                                    font=self.f_ui, anchor="w", justify="left", wraplength=390)
         self.geo_row, self.geo_label = self._info_row(self.info_frame, "位置", self.f_ui_b)
         self.net_row, self.net_label = self._info_row(self.info_frame, "网络", self.f_mono)
         self.tz_row, self.tz_label = self._info_row(self.info_frame, "时区", self.f_mono)
@@ -393,6 +395,7 @@ class App(Dialogs):
         self.geo_label.configure(bg=p["card"], fg=p["fg"])
         self.net_label.configure(bg=p["card"], fg=p["muted"])
         self.tz_label.configure(bg=p["card"], fg=p["muted"])
+        self.error_label.configure(bg=p["card"], fg=p["red"])
         self.pills.configure(bg=p["card"])
         self.dns_box.configure(bg=p["card"], fg=p["blue"])
         level = self.card_badge.level or STATUS_IDLE
@@ -508,6 +511,7 @@ class App(Dialogs):
         width = max(180, self.root.winfo_width() - 105)
         for label in (self.geo_label, self.net_label, self.tz_label):
             label.configure(wraplength=width)
+        self.error_label.configure(wraplength=max(220, self.root.winfo_width() - 60))
 
     def _refresh_bar_title(self):
         if self.collapsed and self._egress is not None:
@@ -799,11 +803,16 @@ class App(Dialogs):
             self.ip_label.configure(text="查询失败", fg=p["red"])
             self.verdict_label.configure(text=result["code"] or "ERROR", fg=p["red"])
             self.sub_label.configure(text=result["query"] or "本机出口检测")
-            self._set_info_row(self.geo_row, self.geo_label, result["error"], fg=p["red"])
+            self._set_info_row(self.geo_row, self.geo_label, "")
             self._set_info_row(self.net_row, self.net_label, "")
             self._set_info_row(self.tz_row, self.tz_label, "")
+            self.error_label.configure(text=result["error"], fg=p["red"])
+            if not self.error_label.winfo_ismapped():
+                self.error_label.pack(fill="x", pady=(2, 6))
             self.set_status("失败 · %s" % (result["code"] or "ERROR"), p["red"])
             return
+
+        self.error_label.pack_forget()
 
         if result["kind"] == "dns":
             self._render_dns(result)
