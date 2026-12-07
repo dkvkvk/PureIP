@@ -42,28 +42,31 @@ def resolve_asset_path(filename) -> str:
 
 
 def apply_window_shape(root, shape, width, height, radius=26):
-    """在 Windows 上将无边框窗口裁切为平滑圆角矩形或正圆（用于悬浮球）。"""
+    """在 Windows 上将顶层无边框窗口裁切为平滑圆角矩形或正圆（用于悬浮球）。"""
     if sys.platform != "win32":
         return False
     try:
         from ctypes import wintypes
 
         root.update_idletasks()
-        hwnd = root.winfo_id()
-        if not hwnd:
+        child = root.winfo_id()
+        if not child:
             return False
         gdi32 = ctypes.WinDLL("gdi32")
         user32 = ctypes.WinDLL("user32")
+        get_ancestor = bind(user32, "GetAncestor", (wintypes.HWND, wintypes.UINT), wintypes.HWND)
+        hwnd = get_ancestor(child, 2) or child  # GA_ROOT = 2
         set_rgn = bind(user32, "SetWindowRgn",
                        (wintypes.HWND, wintypes.HRGN, wintypes.BOOL), ctypes.c_int)
         delete_obj = bind(gdi32, "DeleteObject", (ctypes.c_void_p,), wintypes.BOOL)
         if shape == "circle":
+            inset = max(2, int(min(width, height) * 0.05))
             create_ellipse = bind(
                 gdi32, "CreateEllipticRgn",
                 (ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int),
                 wintypes.HRGN,
             )
-            rgn = create_ellipse(0, 0, int(width) + 1, int(height) + 1)
+            rgn = create_ellipse(inset, inset, int(width) - inset + 1, int(height) - inset + 1)
         elif shape == "round":
             create_round = bind(
                 gdi32, "CreateRoundRectRgn",

@@ -24,6 +24,7 @@ from .widgets import CircleIcon, StatusDot, apply_window_shape, run_background, 
 
 
 ORB_SIZE = 58
+ORB_TRANSPARENT = "#010203"
 
 
 class App(Dialogs):
@@ -116,10 +117,10 @@ class App(Dialogs):
     def _build(self):
         p = self.palette
 
-        # 悬浮球容器（收起态显示）
-        self.orb_frame = tk.Frame(self.root, bg=p["bg"], width=ORB_SIZE, height=ORB_SIZE)
+        # 悬浮球容器（收起态显示，使用透明抠图色避免任何方框）
+        self.orb_frame = tk.Frame(self.root, bg=ORB_TRANSPARENT, width=ORB_SIZE, height=ORB_SIZE)
         self.orb_frame.pack_propagate(False)
-        self.orb_icon = CircleIcon(self.orb_frame, prefix="orb", bg=p["bg"],
+        self.orb_icon = CircleIcon(self.orb_frame, prefix="orb", bg=ORB_TRANSPARENT,
                                    level=STATUS_IDLE, cursor="hand2")
         self.orb_icon.pack(fill="both", expand=True)
         for w in (self.orb_frame, self.orb_icon):
@@ -362,9 +363,9 @@ class App(Dialogs):
 
     def _apply_theme(self):
         p = self.palette
-        self.root.configure(bg=p["bg"])
-        self.orb_frame.configure(bg=p["bg"])
-        self.orb_icon.configure(bg=p["bg"])
+        self.root.configure(bg=ORB_TRANSPARENT if self.collapsed else p["bg"])
+        self.orb_frame.configure(bg=ORB_TRANSPARENT)
+        self.orb_icon.configure(bg=ORB_TRANSPARENT)
         self.wrap.configure(bg=p["bg"])
         self.bar.configure(bg=p["bg"])
         self.bar_badge.set_palette(p, bg=p["bg"])
@@ -554,6 +555,11 @@ class App(Dialogs):
             ox = max(left, min(self.root.winfo_x() + w - ORB_SIZE, right - ORB_SIZE))
             oy = max(top, min(self.root.winfo_y(), bottom - ORB_SIZE))
             self.wrap.pack_forget()
+            self.root.configure(bg=ORB_TRANSPARENT)
+            try:
+                self.root.attributes("-transparentcolor", ORB_TRANSPARENT)
+            except tk.TclError:
+                pass
             self.orb_frame.pack(fill="both", expand=True)
             self.root.minsize(ORB_SIZE, ORB_SIZE)
             self.root.geometry("%dx%d+%d+%d" % (ORB_SIZE, ORB_SIZE, ox, oy))
@@ -563,6 +569,11 @@ class App(Dialogs):
             ex = max(left, min(self.root.winfo_x() + ORB_SIZE - w, right - w))
             ey = max(top, min(self.root.winfo_y(), bottom - h))
             self.orb_frame.pack_forget()
+            try:
+                self.root.attributes("-transparentcolor", "")
+            except tk.TclError:
+                pass
+            self.root.configure(bg=self.palette["bg"])
             self.wrap.pack(fill="both", expand=True)
             self.root.minsize(380, ORB_SIZE)
             self.root.geometry("%dx%d+%d+%d" % (w, h, ex, ey))
