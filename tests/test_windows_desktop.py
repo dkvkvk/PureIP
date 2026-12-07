@@ -120,8 +120,20 @@ class WindowsDesktopTests(unittest.TestCase):
         self.assertIn("出口纯净", app.verdict_label.cget("text"))
 
         app.collapse(True)
+        app.root.update()
+        self.assertTrue(app.orb_frame.winfo_ismapped())
+        self.assertEqual(app.orb_icon.level, "clean")
         self.assertIn("JP", app.title_label.cget("text"))
         self.assertIn("203.0.113.8", app.title_label.cget("text"))
+
+        app.collapse(False)
+        app.root.update()
+        self.assertFalse(app.orb_frame.winfo_ismapped())
+        self.assertTrue(app.body.winfo_ismapped())
+
+        app.cycle_theme()
+        self.assertEqual(app.theme_id, "snow")
+        self.assertEqual(config.load_config()["theme"], "snow")
 
         warn_info = dict(clean_info, ip="1.1.1.1", cc="AU", conn_type="hosting",
                          sec={"vpn": False, "proxy": False, "tor": False, "hosting": True})

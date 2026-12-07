@@ -82,10 +82,16 @@ def save_config(cfg):
 
 
 MONITOR_INTERVALS = (0, 60, 300, 900)
+THEME_NAMES = ("midnight", "snow", "violet")
 
 
 def global_hotkey_enabled(cfg) -> bool:
     return bool(cfg.get("global_hotkey", True))
+
+
+def theme_name(cfg) -> str:
+    value = cfg.get("theme", "midnight")
+    return value if value in THEME_NAMES else "midnight"
 
 
 def auto_check_self_enabled(cfg) -> bool:

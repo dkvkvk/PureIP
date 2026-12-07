@@ -142,3 +142,6 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(config.monitor_interval_seconds({"monitor_interval": 300}), 300)
         self.assertEqual(config.monitor_interval_seconds({"monitor_interval": 999}), 0)
         self.assertEqual(config.monitor_interval_seconds({"monitor_interval": True}), 0)
+        self.assertEqual(config.theme_name({}), "midnight")
+        self.assertEqual(config.theme_name({"theme": "snow"}), "snow")
+        self.assertEqual(config.theme_name({"theme": "unknown"}), "midnight")

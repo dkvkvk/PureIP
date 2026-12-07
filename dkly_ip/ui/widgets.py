@@ -1,10 +1,13 @@
+import ctypes
 import sys
 import threading
 import tkinter as tk
+from pathlib import Path
 from queue import Empty, Queue
 
 from ..status import STATUS_BUSY, STATUS_CLEAN, STATUS_IDLE, STATUS_RISK, STATUS_WARN
 from ..win_tray import resolve_icon_path
+from ..winapi import bind
 from .theme import ACCENT, CARD, CARD2, DIM, GREEN, LINE, MUTED, RED
 
 
@@ -32,49 +35,129 @@ def set_icon(window, level=None):
             pass
 
 
+def resolve_asset_path(filename) -> str:
+    base = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parents[2]))
+    path = base / "assets" / filename
+    return str(path) if path.is_file() else ""
+
+
+def apply_window_shape(root, shape, width, height, radius=26):
+    """在 Windows 上将无边框窗口裁切为平滑圆角矩形或正圆（用于悬浮球）。"""
+    if sys.platform != "win32":
+        return False
+    try:
+        from ctypes import wintypes
+
+        root.update_idletasks()
+        hwnd = root.winfo_id()
+        if not hwnd:
+            return False
+        gdi32 = ctypes.WinDLL("gdi32")
+        user32 = ctypes.WinDLL("user32")
+        set_rgn = bind(user32, "SetWindowRgn",
+                       (wintypes.HWND, wintypes.HRGN, wintypes.BOOL), ctypes.c_int)
+        delete_obj = bind(gdi32, "DeleteObject", (ctypes.c_void_p,), wintypes.BOOL)
+        if shape == "circle":
+            create_ellipse = bind(
+                gdi32, "CreateEllipticRgn",
+                (ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int),
+                wintypes.HRGN,
+            )
+            rgn = create_ellipse(0, 0, int(width) + 1, int(height) + 1)
+        elif shape == "round":
+            create_round = bind(
+                gdi32, "CreateRoundRectRgn",
+                (ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+                 ctypes.c_int, ctypes.c_int),
+                wintypes.HRGN,
+            )
+            rgn = create_round(0, 0, int(width) + 1, int(height) + 1,
+                               int(radius), int(radius))
+        else:
+            return bool(set_rgn(hwnd, None, True))
+        if not rgn:
+            return False
+        if not set_rgn(hwnd, rgn, True):
+            delete_obj(rgn)
+            return False
+        return True
+    except Exception:
+        return False
+
+
 class StatusDot(tk.Label):
-    """标题栏紧凑状态灯（纯字体渲染，无 Canvas 锯齿）。"""
+    """标题栏紧凑状态灯（纯字体渲染，无锯齿）。"""
 
-    _COLORS = {
-        STATUS_CLEAN: GREEN,
-        STATUS_WARN: ACCENT,
-        STATUS_RISK: RED,
-        STATUS_BUSY: ACCENT,
-        STATUS_IDLE: DIM,
-    }
-
-    def __init__(self, parent, bg=CARD, font=None, level=STATUS_IDLE):
+    def __init__(self, parent, bg=CARD, font=None, level=STATUS_IDLE, palette=None):
         super().__init__(parent, text="●", bg=bg, fg=DIM, font=font)
+        self._palette = palette
         self.level = None
         self.set_level(level)
+
+    def set_palette(self, palette, bg=None):
+        self._palette = palette
+        if bg is not None:
+            self.configure(bg=bg)
+        self.set_level(self.level)
 
     def set_level(self, level):
         level = level or STATUS_IDLE
         self.level = level
-        self.configure(fg=self._COLORS.get(level, DIM))
+        p = self._palette
+        if p:
+            colors = {
+                STATUS_CLEAN: p["green"],
+                STATUS_WARN: p["warn"],
+                STATUS_RISK: p["red"],
+                STATUS_BUSY: p["accent"],
+                STATUS_IDLE: p["dim"],
+            }
+        else:
+            colors = {
+                STATUS_CLEAN: GREEN,
+                STATUS_WARN: ACCENT,
+                STATUS_RISK: RED,
+                STATUS_BUSY: ACCENT,
+                STATUS_IDLE: DIM,
+            }
+        self.configure(fg=colors.get(level, DIM))
 
 
-class StatusPill(tk.Label):
-    """卡片右上角高对比度状态徽章：绿底 ✓ / 黄底 ! / 红底 !，清晰无锯齿。"""
+class CircleIcon(tk.Label):
+    """基于 4x 超采样 PNG 的圆形状态图标（用于卡片大圆标和 58px 圆形悬浮球）。"""
 
-    _STYLES = {
-        STATUS_CLEAN: (GREEN, "#ffffff", "✓ 出口纯净"),
-        STATUS_WARN: (ACCENT, "#1a1200", "! 机房注意"),
-        STATUS_RISK: (RED, "#ffffff", "! 存在风险"),
-        STATUS_BUSY: (CARD2, ACCENT, "… 检测中"),
-        STATUS_IDLE: (CARD2, MUTED, "· 待检测"),
-    }
-
-    def __init__(self, parent, font=None, level=STATUS_IDLE):
-        super().__init__(parent, text="", bg=CARD2, fg=MUTED, font=font, padx=9, pady=3)
+    def __init__(self, parent, prefix="badge", bg=CARD, level=STATUS_IDLE, cursor=""):
+        super().__init__(parent, bg=bg, bd=0, highlightthickness=0, cursor=cursor)
+        self._prefix = prefix
+        self._images = {}
         self.level = None
         self.set_level(level)
 
-    def set_level(self, level, label=None):
+    def _get_image(self, level):
+        key = level if level in (STATUS_CLEAN, STATUS_WARN, STATUS_RISK) else STATUS_IDLE
+        if key not in self._images:
+            path = resolve_asset_path("%s_%s.png" % (self._prefix, key))
+            if path:
+                try:
+                    self._images[key] = tk.PhotoImage(master=self, file=path)
+                except tk.TclError:
+                    self._images[key] = None
+            else:
+                self._images[key] = None
+        return self._images[key]
+
+    def set_level(self, level):
         level = level or STATUS_IDLE
         self.level = level
-        bg, fg, default_text = self._STYLES.get(level, self._STYLES[STATUS_IDLE])
-        self.configure(bg=bg, fg=fg, text=label if label is not None else default_text)
+        img = self._get_image(level)
+        if img is not None:
+            self.configure(image=img, text="")
+        else:
+            sym = {STATUS_CLEAN: "✓", STATUS_WARN: "!", STATUS_RISK: "!",
+                   STATUS_BUSY: "…"}.get(level, "●")
+            fg = {STATUS_CLEAN: GREEN, STATUS_WARN: ACCENT, STATUS_RISK: RED,
+                  STATUS_BUSY: ACCENT}.get(level, MUTED)
+            self.configure(image="", text=sym, fg=fg)
 
 
 def run_background(root, window, work, done):

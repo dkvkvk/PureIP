@@ -9,7 +9,7 @@ from ..api import ApiError, HOST, lookup_dns, lookup_ip
 from ..config import (KEY_DECRYPT_FAILED, add_history, alert_on_risk_enabled,
                       auto_check_self_enabled, close_to_tray_enabled, global_hotkey_enabled,
                       load_config, load_history, monitor_interval_seconds, save_config,
-                      save_history)
+                      save_history, theme_name)
 from ..formatting import copy_text, dns_lines, format_tz_offset, summarize
 from ..status import (CONN_LABEL, STATUS_BUSY, STATUS_CLEAN, STATUS_IDLE, STATUS_RISK,
                       STATUS_WARN, assess_ip, detect_egress_change, format_bar_summary,
@@ -19,26 +19,11 @@ from ..win_hotkey import SUPPORTED as HOTKEY_SUPPORTED, GlobalHotkey
 from ..win_tray import SUPPORTED as TRAY_SUPPORTED, SystemTray
 from .dialogs import Dialogs
 from .geometry import restored_geometry, screen_bounds
-from .theme import (ACCENT, BG, BLUE, CARD, CARD2, DIM, DIVIDER, FG, GREEN, GREEN_FG,
-                    LINE, MUTED, RED, font_factory)
-from .widgets import StatusDot, StatusPill, run_background, set_icon
+from .theme import font_factory, get_theme, next_theme
+from .widgets import CircleIcon, StatusDot, apply_window_shape, run_background, set_icon
 
 
-LEVEL_COLOR = {
-    STATUS_CLEAN: GREEN_FG,
-    STATUS_WARN: ACCENT,
-    STATUS_RISK: RED,
-    STATUS_BUSY: ACCENT,
-    STATUS_IDLE: DIM,
-}
-
-STRIP_COLOR = {
-    STATUS_CLEAN: GREEN,
-    STATUS_WARN: ACCENT,
-    STATUS_RISK: RED,
-    STATUS_BUSY: ACCENT,
-    STATUS_IDLE: LINE,
-}
+ORB_SIZE = 58
 
 
 class App(Dialogs):
@@ -46,10 +31,14 @@ class App(Dialogs):
         self.root = root
         self.cfg = load_config()
         self.history = load_history()
+        self.theme_id = theme_name(self.cfg)
+        self.palette = get_theme(self.theme_id)
         self.busy = False
         self.collapsed = False
         self.topmost = bool(self.cfg.get("topmost", True))
         self._drag = (0, 0)
+        self._orb_press = None
+        self._orb_dragged = False
         self._dialogs = {}
         self._clipboard_hint = None
         self._launch_queries = deque()
@@ -61,18 +50,20 @@ class App(Dialogs):
         self._monitor_job = None
         self._egress = None
         self._showing_self = False
+        self._shape_key = None
 
         root.title("dkly IP Terminal")
         root.overrideredirect(True)
-        root.configure(bg=LINE)
+        root.configure(bg=self.palette["bg"])
         root.attributes("-topmost", self.topmost)
         geo, self._expanded_height = restored_geometry(
             self.cfg.get("geometry"),
             (root.winfo_screenwidth(), root.winfo_screenheight()),
             screen_bounds(root),
         )
+        self._expanded_width = int(geo.split("x", 1)[0])
         root.geometry(geo)
-        root.minsize(380, 34)
+        root.minsize(380, ORB_SIZE)
         set_icon(root)
 
         make_font = font_factory(root)
@@ -86,31 +77,73 @@ class App(Dialogs):
 
         self._start_tray()
         self._build()
+        self._apply_theme()
         root.bind("<Escape>", lambda e: self.collapse(True))
         root.bind("<FocusIn>", self._show_clipboard_hint)
         root.protocol("WM_DELETE_WINDOW", self.quit)
         self.entry.focus_set()
         self._update_global_hotkey()
         self._schedule_monitor()
+        self.root.after_idle(self._sync_window_shape)
+
+    def _level_color(self, level):
+        p = self.palette
+        return {
+            STATUS_CLEAN: p["green_fg"],
+            STATUS_WARN: p["warn_fg"],
+            STATUS_RISK: p["red"],
+            STATUS_BUSY: p["accent"],
+            STATUS_IDLE: p["dim"],
+        }.get(level, p["dim"])
+
+    def _strip_color(self, level):
+        p = self.palette
+        return {
+            STATUS_CLEAN: p["green"],
+            STATUS_WARN: p["warn"],
+            STATUS_RISK: p["red"],
+            STATUS_BUSY: p["accent"],
+            STATUS_IDLE: p["line"],
+        }.get(level, p["line"])
 
     # -------------------------------------------------- 结构
 
     def _build(self):
-        wrap = tk.Frame(self.root, bg=BG)
-        wrap.pack(fill="both", expand=True, padx=1, pady=1)
+        p = self.palette
+
+        # 悬浮球容器（收起态显示）
+        self.orb_frame = tk.Frame(self.root, bg=p["bg"], width=ORB_SIZE, height=ORB_SIZE)
+        self.orb_frame.pack_propagate(False)
+        self.orb_icon = CircleIcon(self.orb_frame, prefix="orb", bg=p["bg"],
+                                   level=STATUS_IDLE, cursor="hand2")
+        self.orb_icon.pack(fill="both", expand=True)
+        for w in (self.orb_frame, self.orb_icon):
+            w.bind("<ButtonPress-1>", self._orb_down)
+            w.bind("<B1-Motion>", self._orb_move)
+            w.bind("<ButtonRelease-1>", self._orb_up)
+            w.bind("<Button-3>", self._orb_menu)
+
+        # 展开态主容器
+        wrap = tk.Frame(self.root, bg=p["bg"])
+        wrap.pack(fill="both", expand=True)
         self.wrap = wrap
 
+        # 顶部细状态光带（贴合窗口圆角）
+        self.status_strip = tk.Frame(wrap, bg=p["accent"], height=3)
+        self.status_strip.pack(fill="x")
+
         # 标题栏
-        bar = tk.Frame(wrap, bg=CARD, height=32)
-        bar.pack(fill="x")
+        bar = tk.Frame(wrap, bg=p["bg"], height=34)
+        bar.pack(fill="x", padx=10, pady=(4, 0))
         bar.pack_propagate(False)
         self.bar = bar
         bar.bind("<Button-1>", self._drag_start)
         bar.bind("<B1-Motion>", self._drag_move)
 
-        self.bar_badge = StatusDot(bar, bg=CARD, font=self.f_tiny, level=STATUS_IDLE)
-        self.bar_badge.pack(side="left", padx=(10, 5))
-        self.title_label = tk.Label(bar, text="DKLY IP TERMINAL", bg=CARD, fg=MUTED,
+        self.bar_badge = StatusDot(bar, bg=p["bg"], font=self.f_tiny,
+                                   level=STATUS_IDLE, palette=p)
+        self.bar_badge.pack(side="left", padx=(4, 6))
+        self.title_label = tk.Label(bar, text="DKLY IP TERMINAL", bg=p["bg"], fg=p["muted"],
                                     font=self.f_tiny, anchor="w")
         self.title_label.pack(side="left", fill="x", expand=True)
         for widget in (self.bar_badge, self.title_label):
@@ -118,28 +151,33 @@ class App(Dialogs):
             widget.bind("<B1-Motion>", self._drag_move)
             widget.bind("<Double-Button-1>", lambda e: self.toggle_topmost())
 
-        self.btn_close = self._bar_button(bar, "✕", self.on_close_button, RED)
-        self.btn_min = self._bar_button(bar, "—", self.collapse, MUTED)
+        self._bar_buttons = []
+        self.btn_close = self._bar_button(bar, "✕", self.on_close_button, "red")
+        self.btn_min = self._bar_button(bar, "●", lambda: self.collapse(True), "accent")
         self.btn_tray = None
         if self._tray.active:
-            self.btn_tray = self._bar_button(bar, "↓", self.hide_to_tray, MUTED)
+            self.btn_tray = self._bar_button(bar, "↓", self.hide_to_tray, "muted")
         self.btn_pin = self._bar_button(bar, "📌" if self.topmost else "📍", self.toggle_topmost,
-                                        ACCENT if self.topmost else DIM)
+                                        "accent" if self.topmost else "dim")
+        self.btn_theme = self._bar_button(bar, "◐", self.cycle_theme, "muted")
 
         # 主体容器
-        body = tk.Frame(wrap, bg=BG)
-        body.pack(fill="both", expand=True, padx=12, pady=(10, 8))
+        body = tk.Frame(wrap, bg=p["bg"])
+        body.pack(fill="both", expand=True, padx=14, pady=(6, 12))
         self.body = body
 
-        # 底部栏先用 side="bottom" 固定占位，确保永远不会被卡片内容挤出窗口
-        foot = tk.Frame(body, bg=BG)
+        # 底部栏先用 side="bottom" 固定占位，绝不被截断
+        foot = tk.Frame(body, bg=p["bg"])
         foot.pack(side="bottom", fill="x", pady=(8, 0))
-        self.status = tk.Label(foot, text="就绪 · 免 key 模式", bg=BG, fg=DIM,
+        self.foot = foot
+        self.status = tk.Label(foot, text="就绪", bg=p["bg"], fg=p["dim"],
                                font=self.f_ui_s, anchor="w")
         self.status.pack(side="left", fill="x", expand=True)
 
-        actions = tk.Frame(foot, bg=BG)
-        actions.pack(side="right", padx=(8, 0))
+        actions = tk.Frame(foot, bg=p["bg"])
+        actions.pack(side="right", padx=(6, 0))
+        self.actions_frame = actions
+        self._foot_links = []
         for text, cmd in (
             ("批量", self.open_bulk),
             ("历史", self.open_history),
@@ -147,119 +185,137 @@ class App(Dialogs):
             ("设置", self.open_settings),
             ("复制", self.copy_result),
         ):
-            lbl = tk.Label(actions, text=text, bg=BG, fg=MUTED, font=self.f_ui_s,
+            lbl = tk.Label(actions, text=text, bg=p["bg"], fg=p["muted"], font=self.f_ui_s,
                            padx=4, cursor="hand2")
             lbl.pack(side="left")
             lbl.bind("<Button-1>", lambda e, fn=cmd: fn())
-            lbl.bind("<Enter>", lambda e, w=lbl: w.configure(fg=FG))
-            lbl.bind("<Leave>", lambda e, w=lbl: w.configure(fg=MUTED))
+            lbl.bind("<Enter>", lambda e, w=lbl: w.configure(fg=self.palette["accent"]))
+            lbl.bind("<Leave>", lambda e, w=lbl: w.configure(fg=self.palette["muted"]))
+            self._foot_links.append(lbl)
             if text == "复制":
                 self.copy = lbl
 
-        # 搜索行：统一高度 32px，边框齐平
-        row = tk.Frame(body, bg=BG, height=32)
+        # 搜索行：统一高度 34px
+        row = tk.Frame(body, bg=p["bg"], height=34)
         row.pack(fill="x")
         row.pack_propagate(False)
+        self.search_row = row
 
-        holder = tk.Frame(row, bg=CARD2, highlightthickness=1, highlightbackground=LINE)
+        holder = tk.Frame(row, bg=p["card"], highlightthickness=1, highlightbackground=p["line"])
         holder.pack(side="left", fill="both", expand=True)
+        self.entry_holder = holder
         self._query_text = tk.StringVar(master=self.root)
-        self.entry = tk.Entry(holder, bg=CARD2, fg=FG, insertbackground=ACCENT, relief="flat",
-                              font=self.f_mono, bd=0, highlightthickness=0,
+        self.entry = tk.Entry(holder, bg=p["card"], fg=p["fg"], insertbackground=p["accent"],
+                              relief="flat", font=self.f_mono, bd=0, highlightthickness=0,
                               textvariable=self._query_text)
-        self.entry.pack(fill="both", expand=True, padx=9, pady=5)
+        self.entry.pack(fill="both", expand=True, padx=10, pady=6)
         self.entry.bind("<Return>", lambda e: self.run_query(use_clipboard_hint=True))
         self.entry.bind("<Button-1>", lambda e: self.entry.focus_force())
-        self.entry.bind("<FocusIn>", lambda e: holder.configure(highlightbackground=ACCENT))
-        self.entry.bind("<FocusOut>", lambda e: holder.configure(highlightbackground=LINE))
+        self.entry.bind("<FocusIn>",
+                        lambda e: holder.configure(highlightbackground=self.palette["accent"]))
+        self.entry.bind("<FocusOut>",
+                        lambda e: holder.configure(highlightbackground=self.palette["line"]))
         self.entry.bind("<BackSpace>", lambda e: self._clear_clipboard_hint())
         self.entry.bind("<Delete>", lambda e: self._clear_clipboard_hint())
-        self._clipboard_prompt = tk.Label(holder, bg=CARD2, fg=MUTED, font=self.f_mono,
+        self._clipboard_prompt = tk.Label(holder, bg=p["card"], fg=p["dim"], font=self.f_mono,
                                           bd=0, padx=0, pady=0, anchor="w", cursor="xterm")
         self._clipboard_prompt.bind("<Button-1>", lambda e: self.entry.focus_force())
         self._query_text.trace_add("write", lambda *_: self._clear_clipboard_hint())
 
-        self.go = tk.Label(row, text="查询", bg=ACCENT, fg="#1a1200", font=self.f_ui_b,
-                           padx=13, cursor="hand2")
+        self.go = tk.Label(row, text="查询", bg=p["accent"], fg=p["accent_fg"],
+                           font=self.f_ui_b, padx=14, cursor="hand2")
         self.go.pack(side="left", fill="y", padx=(7, 0))
         self.go.bind("<Button-1>", lambda e: self.run_query())
 
-        self.btn_self = tk.Label(row, text="本机", bg=CARD2, fg=MUTED, font=self.f_ui,
+        self.btn_self = tk.Label(row, text="本机", bg=p["card"], fg=p["muted"], font=self.f_ui,
                                  padx=10, cursor="hand2",
-                                 highlightthickness=1, highlightbackground=LINE)
+                                 highlightthickness=1, highlightbackground=p["line"])
         self.btn_self.pack(side="left", fill="y", padx=(6, 0))
         self.btn_self.bind("<Button-1>", lambda e: self.check_self_ip())
-        self.btn_self.bind("<Enter>", lambda e: self.btn_self.configure(fg=FG, highlightbackground=ACCENT))
-        self.btn_self.bind("<Leave>", lambda e: self.btn_self.configure(fg=MUTED, highlightbackground=LINE))
+        self.btn_self.bind(
+            "<Enter>",
+            lambda e: self.btn_self.configure(fg=self.palette["fg"],
+                                              highlightbackground=self.palette["accent"]),
+        )
+        self.btn_self.bind(
+            "<Leave>",
+            lambda e: self.btn_self.configure(fg=self.palette["muted"],
+                                              highlightbackground=self.palette["line"]),
+        )
 
         # 主卡片
-        self.card = tk.Frame(body, bg=CARD, highlightthickness=1, highlightbackground=LINE)
+        self.card = tk.Frame(body, bg=p["card"], highlightthickness=1, highlightbackground=p["line"])
         self.card.pack(fill="both", expand=True, pady=(10, 0))
 
-        # 顶部 3px 状态色条
-        self.status_strip = tk.Frame(self.card, bg=LINE, height=3)
-        self.status_strip.pack(fill="x")
+        # 卡片头部：左 36px 抗锯齿渐变圆标，右 IP + 一句话结论 + 元信息
+        header = tk.Frame(self.card, bg=p["card"])
+        header.pack(fill="x", padx=14, pady=(12, 10))
+        self.card_header = header
 
-        # 卡片头部：左 IP + 元信息，右状态徽章
-        header = tk.Frame(self.card, bg=CARD)
-        header.pack(fill="x", padx=14, pady=(10, 8))
+        self.card_badge = CircleIcon(header, prefix="badge", bg=p["card"], level=STATUS_IDLE)
+        self.card_badge.pack(side="left", padx=(0, 12), pady=2)
 
-        left_head = tk.Frame(header, bg=CARD)
-        left_head.pack(side="left", fill="x", expand=True)
-        self.ip_label = tk.Label(left_head, text="—", bg=CARD, fg=FG,
+        head_text = tk.Frame(header, bg=p["card"])
+        head_text.pack(side="left", fill="both", expand=True)
+        self.head_text = head_text
+
+        top_line = tk.Frame(head_text, bg=p["card"])
+        top_line.pack(fill="x")
+        self.top_line = top_line
+        self.ip_label = tk.Label(top_line, text="—", bg=p["card"], fg=p["fg"],
                                  font=self.f_num, anchor="w")
-        self.ip_label.pack(fill="x")
-        self.sub_label = tk.Label(left_head, text="输入 IP 或域名回车，或点「本机」检测出口",
-                                  bg=CARD, fg=DIM, font=self.f_mono, anchor="w")
-        self.sub_label.pack(fill="x", pady=(1, 0))
+        self.ip_label.pack(side="left")
+        self.verdict_label = tk.Label(top_line, text="等待检测", bg=p["card"], fg=p["dim"],
+                                      font=self.f_ui_b, anchor="e")
+        self.verdict_label.pack(side="right", padx=(8, 0))
 
-        right_head = tk.Frame(header, bg=CARD)
-        right_head.pack(side="right", anchor="n", padx=(8, 0), pady=(2, 0))
-        self.card_badge = StatusPill(right_head, font=self.f_ui_b, level=STATUS_IDLE)
-        self.card_badge.pack(anchor="e")
-        self.verdict_label = tk.Label(right_head, text="", bg=CARD, fg=DIM,
-                                      font=self.f_ui_s, anchor="e")
-        self.verdict_label.pack(anchor="e", pady=(3, 0))
+        self.sub_label = tk.Label(head_text, text="输入 IP 或域名回车，或点「本机」检测出口",
+                                  bg=p["card"], fg=p["dim"], font=self.f_mono, anchor="w")
+        self.sub_label.pack(fill="x", pady=(2, 0))
 
         # 细分隔线
-        self.divider = tk.Frame(self.card, bg=DIVIDER, height=1)
+        self.divider = tk.Frame(self.card, bg=p["divider"], height=1)
         self.divider.pack(fill="x", padx=14)
 
         # IP 详情区（键值两栏对齐，空行自动隐藏）
-        self.info_frame = tk.Frame(self.card, bg=CARD)
-        self.info_frame.pack(fill="x", padx=14, pady=(8, 0))
+        self.info_frame = tk.Frame(self.card, bg=p["card"])
+        self.info_frame.pack(fill="x", padx=14, pady=(10, 0))
 
-        self.geo_row, self.geo_label = self._info_row(self.info_frame, "位置", FG, self.f_ui_b)
-        self.net_row, self.net_label = self._info_row(self.info_frame, "网络", MUTED, self.f_mono)
-        self.tz_row, self.tz_label = self._info_row(self.info_frame, "时区", MUTED, self.f_mono)
+        self._info_key_labels = []
+        self.geo_row, self.geo_label = self._info_row(self.info_frame, "位置", self.f_ui_b)
+        self.net_row, self.net_label = self._info_row(self.info_frame, "网络", self.f_mono)
+        self.tz_row, self.tz_label = self._info_row(self.info_frame, "时区", self.f_mono)
         self._set_info_row(self.geo_row, self.geo_label, "")
         self._set_info_row(self.net_row, self.net_label, "")
         self._set_info_row(self.tz_row, self.tz_label, "")
 
-        # 风险药丸区（固定在 IP 卡片下方）
-        self.pills = tk.Frame(self.card, bg=CARD)
-        self.pills.pack(fill="x", padx=14, pady=(10, 10))
+        # 风险药丸区
+        self.pills = tk.Frame(self.card, bg=p["card"])
+        self.pills.pack(fill="x", padx=14, pady=(10, 12))
 
-        # DNS 文本区（默认隐藏，只在查域名时显示）
-        self.dns_box = tk.Text(self.card, bg=CARD, fg=BLUE, font=self.f_mono, relief="flat",
-                               bd=0, highlightthickness=0, wrap="none", height=1,
+        # DNS 文本区（默认隐藏，仅查域名时显示）
+        self.dns_box = tk.Text(self.card, bg=p["card"], fg=p["blue"], font=self.f_mono,
+                               relief="flat", bd=0, highlightthickness=0, wrap="none", height=1,
                                insertwidth=0, cursor="arrow")
         self.dns_box.configure(state="disabled")
 
         self.last_result = None
         self._update_mode_hint()
         self.card.bind("<Configure>", lambda e: self._sync_wrap())
-        self.root.bind("<Configure>", lambda e: self._sync_wrap())
-        for w in (self.card, header, left_head, right_head, self.card_badge, self.ip_label,
+        self.root.bind("<Configure>", self._on_root_configure)
+        for w in (self.card, header, head_text, top_line, self.card_badge, self.ip_label,
                   self.verdict_label, self.sub_label, self.info_frame, self.geo_label,
                   self.net_label, self.tz_label, self.dns_box):
             w.bind("<Button-3>", self._context_menu)
 
-    def _info_row(self, parent, key, fg, font):
-        row = tk.Frame(parent, bg=CARD)
-        tk.Label(row, text=key, bg=CARD, fg=DIM, font=self.f_ui_s, width=4,
-                 anchor="nw").pack(side="left", padx=(0, 8), pady=(1, 0))
-        val = tk.Label(row, text="", bg=CARD, fg=fg, font=font,
+    def _info_row(self, parent, key, font):
+        p = self.palette
+        row = tk.Frame(parent, bg=p["card"])
+        klbl = tk.Label(row, text=key, bg=p["card"], fg=p["dim"], font=self.f_ui_s, width=4,
+                        anchor="nw")
+        klbl.pack(side="left", padx=(0, 8), pady=(1, 0))
+        self._info_key_labels.append((row, klbl))
+        val = tk.Label(row, text="", bg=p["card"], fg=p["fg"], font=font,
                        anchor="w", justify="left", wraplength=350)
         val.pack(side="left", fill="x", expand=True)
         return row, val
@@ -275,16 +331,128 @@ class App(Dialogs):
             label.configure(text="")
             row.pack_forget()
 
-    def _bar_button(self, parent, text, command, color):
-        label = tk.Label(parent, text=text, bg=CARD, fg=color, font=self.f_tiny,
+    def _bar_button(self, parent, text, command, color_key):
+        p = self.palette
+        label = tk.Label(parent, text=text, bg=p["bg"], fg=p[color_key], font=self.f_tiny,
                          width=3, anchor="center", cursor="hand2")
         label.pack(side="right", fill="y")
         label.bind("<Button-1>", lambda e: command())
-        label.bind("<Enter>", lambda e: label.configure(bg=CARD2))
-        label.bind("<Leave>", lambda e: label.configure(bg=CARD))
+        label.bind("<Enter>", lambda e: label.configure(bg=self.palette["card"]))
+        label.bind("<Leave>", lambda e: label.configure(bg=self.palette["bg"]))
+        self._bar_buttons.append((label, color_key))
         return label
 
-    # -------------------------------------------------- 窗口行为与托盘
+    # -------------------------------------------------- 配色切换
+
+    def cycle_theme(self):
+        self.theme_id = next_theme(self.theme_id)
+        self.palette = get_theme(self.theme_id)
+        self._apply_theme()
+        if self.last_result is not None:
+            self._render(self.last_result)
+        self._save_config(dict(self.cfg, theme=self.theme_id))
+        self.set_status("已切换配色：%s" % self.palette["name"], self.palette["accent"])
+
+    def _apply_theme(self):
+        p = self.palette
+        self.root.configure(bg=p["bg"])
+        self.orb_frame.configure(bg=p["bg"])
+        self.orb_icon.configure(bg=p["bg"])
+        self.wrap.configure(bg=p["bg"])
+        self.bar.configure(bg=p["bg"])
+        self.bar_badge.set_palette(p, bg=p["bg"])
+        self._refresh_bar_title()
+        for label, color_key in self._bar_buttons:
+            key = ("accent" if self.topmost else "dim") if label is self.btn_pin else color_key
+            label.configure(bg=p["bg"], fg=p[key])
+        self.body.configure(bg=p["bg"])
+        self.foot.configure(bg=p["bg"])
+        self.status.configure(bg=p["bg"])
+        self.actions_frame.configure(bg=p["bg"])
+        for lbl in self._foot_links:
+            lbl.configure(bg=p["bg"], fg=p["muted"])
+        self.search_row.configure(bg=p["bg"])
+        self.entry_holder.configure(bg=p["card"], highlightbackground=p["line"])
+        self.entry.configure(bg=p["card"], fg=p["fg"], insertbackground=p["accent"])
+        self._clipboard_prompt.configure(bg=p["card"], fg=p["dim"])
+        self.go.configure(bg=p["accent"], fg=p["accent_fg"])
+        self.btn_self.configure(bg=p["card"], fg=p["muted"], highlightbackground=p["line"])
+        self.card.configure(bg=p["card"], highlightbackground=p["line"])
+        self.card_header.configure(bg=p["card"])
+        self.card_badge.configure(bg=p["card"])
+        self.head_text.configure(bg=p["card"])
+        self.top_line.configure(bg=p["card"])
+        self.ip_label.configure(bg=p["card"], fg=p["fg"])
+        self.verdict_label.configure(bg=p["card"])
+        self.sub_label.configure(bg=p["card"], fg=p["dim"])
+        self.divider.configure(bg=p["divider"])
+        self.info_frame.configure(bg=p["card"])
+        for row, klbl in self._info_key_labels:
+            row.configure(bg=p["card"])
+            klbl.configure(bg=p["card"], fg=p["dim"])
+        self.geo_label.configure(bg=p["card"], fg=p["fg"])
+        self.net_label.configure(bg=p["card"], fg=p["muted"])
+        self.tz_label.configure(bg=p["card"], fg=p["muted"])
+        self.pills.configure(bg=p["card"])
+        self.dns_box.configure(bg=p["card"], fg=p["blue"])
+        level = self.card_badge.level or STATUS_IDLE
+        self.status_strip.configure(bg=self._strip_color(level))
+
+    # -------------------------------------------------- 窗口形状、悬浮球与托盘
+
+    def _on_root_configure(self, _event=None):
+        self._sync_wrap()
+        self._sync_window_shape()
+
+    def _sync_window_shape(self):
+        w = self.root.winfo_width()
+        h = self.root.winfo_height()
+        if w < 10 or h < 10:
+            return
+        shape = "circle" if self.collapsed else "round"
+        key = (shape, w, h)
+        if key == self._shape_key:
+            return
+        self._shape_key = key
+        apply_window_shape(self.root, shape, w, h, radius=28)
+
+    def _orb_down(self, event):
+        self._orb_press = (event.x_root, event.y_root, self.root.winfo_x(), self.root.winfo_y())
+        self._orb_dragged = False
+
+    def _orb_move(self, event):
+        if not self._orb_press:
+            return
+        sx, sy, wx, wy = self._orb_press
+        dx, dy = event.x_root - sx, event.y_root - sy
+        if abs(dx) > 4 or abs(dy) > 4:
+            self._orb_dragged = True
+        if self._orb_dragged:
+            self.root.geometry("+%d+%d" % (wx + dx, wy + dy))
+
+    def _orb_up(self, _event):
+        dragged = self._orb_dragged
+        self._orb_press = None
+        self._orb_dragged = False
+        if not dragged:
+            self.collapse(False)
+
+    def _orb_menu(self, event):
+        p = self.palette
+        menu = tk.Menu(self.root, tearoff=0, bg=p["card"], fg=p["fg"],
+                       activebackground=p["accent"], activeforeground=p["accent_fg"])
+        menu.add_command(label="展开面板", command=lambda: self.collapse(False))
+        menu.add_command(label="立即检测本机 IP", command=self.check_self_ip)
+        if self._egress and self._egress.get("ip"):
+            menu.add_command(label="复制本机 IP (%s)" % self._egress["ip"],
+                             command=lambda: self._clipboard(self._egress["ip"]))
+        menu.add_command(label="切换配色 (%s)" % p["name"], command=self.cycle_theme)
+        menu.add_separator()
+        menu.add_command(label="退出", command=self.quit)
+        try:
+            menu.tk_popup(event.x_root, event.y_root)
+        finally:
+            menu.grab_release()
 
     def _start_tray(self):
         if not TRAY_SUPPORTED:
@@ -307,7 +475,7 @@ class App(Dialogs):
                 if self._egress and self._egress.get("ip"):
                     self._clipboard(self._egress["ip"])
                 else:
-                    self.set_status("尚未获取本机 IP", MUTED)
+                    self.set_status("尚未获取本机 IP", self.palette["muted"])
             elif action == "quit":
                 self.quit()
                 return
@@ -344,10 +512,10 @@ class App(Dialogs):
     def _refresh_bar_title(self):
         if self.collapsed and self._egress is not None:
             text = format_bar_summary(self._egress["info"], self._egress["assessment"])
-            color = LEVEL_COLOR.get(self._egress["level"], MUTED)
+            color = self._level_color(self._egress["level"])
             self.title_label.configure(text=text, fg=color)
         else:
-            self.title_label.configure(text="DKLY IP TERMINAL", fg=MUTED)
+            self.title_label.configure(text="DKLY IP TERMINAL", fg=self.palette["muted"])
 
     def toggle_topmost(self):
         self.topmost = not self.topmost
@@ -355,26 +523,41 @@ class App(Dialogs):
         for win in self._dialogs.values():
             win.attributes("-topmost", self.topmost)
         self.btn_pin.configure(text="📌" if self.topmost else "📍",
-                               fg=ACCENT if self.topmost else DIM)
+                               fg=self.palette["accent"] if self.topmost else self.palette["dim"])
         self._save_geometry()
 
     def collapse(self, state=None):
+        """收起为 58x58 圆形悬浮球，或从悬浮球平滑展开为圆角卡片。"""
         state = not self.collapsed if state is None else state
         if state == self.collapsed:
             return
         self.root.update_idletasks()
+        left, top, right, bottom = screen_bounds(self.root)
         self.collapsed = state
+        self._shape_key = None
         if self.collapsed:
-            self._expanded_height = max(200, self.root.winfo_height())
-            self.body.pack_forget()
-            self.root.geometry("%dx34" % max(200, self.root.winfo_width()))
-            self.btn_min.configure(text="▢")
+            w = max(380, self.root.winfo_width())
+            h = max(200, self.root.winfo_height())
+            self._expanded_width = w
+            self._expanded_height = h
+            ox = max(left, min(self.root.winfo_x() + w - ORB_SIZE, right - ORB_SIZE))
+            oy = max(top, min(self.root.winfo_y(), bottom - ORB_SIZE))
+            self.wrap.pack_forget()
+            self.orb_frame.pack(fill="both", expand=True)
+            self.root.minsize(ORB_SIZE, ORB_SIZE)
+            self.root.geometry("%dx%d+%d+%d" % (ORB_SIZE, ORB_SIZE, ox, oy))
         else:
-            self.body.pack(fill="both", expand=True, padx=12, pady=(10, 8))
-            self.root.geometry("%dx%d" % (max(380, self.root.winfo_width()), self._expanded_height))
-            self.btn_min.configure(text="—")
+            w = max(380, self._expanded_width)
+            h = max(200, self._expanded_height)
+            ex = max(left, min(self.root.winfo_x() + ORB_SIZE - w, right - w))
+            ey = max(top, min(self.root.winfo_y(), bottom - h))
+            self.orb_frame.pack_forget()
+            self.wrap.pack(fill="both", expand=True)
+            self.root.minsize(380, ORB_SIZE)
+            self.root.geometry("%dx%d+%d+%d" % (w, h, ex, ey))
             self.entry.focus_set()
         self._refresh_bar_title()
+        self.root.after_idle(self._sync_window_shape)
 
     def quit(self):
         self.stop_monitor()
@@ -420,12 +603,11 @@ class App(Dialogs):
             message = "全局快捷键 Ctrl+Alt+I 已被占用"
             if self.cfg.get(KEY_DECRYPT_FAILED):
                 message = self.status.cget("text") + "\n" + message
-            self.set_status(message, ACCENT)
+            self.set_status(message, self.palette["warn_fg"])
         elif self._hotkey_poll is None:
             self._hotkey_poll = self.root.after(50, self._poll_global_hotkey)
 
     def _poll_global_hotkey(self):
-        # 由 Tk 线程调度，Windows 消息线程只设置 Event。
         self._hotkey_poll = self.root.after(50, self._poll_global_hotkey)
         if self._hotkey_pressed.is_set():
             self._hotkey_pressed.clear()
@@ -461,6 +643,7 @@ class App(Dialogs):
         def done(info, error):
             if error is not None:
                 self.bar_badge.set_level(STATUS_RISK)
+                self.orb_icon.set_level(STATUS_RISK)
                 self._tray.update(STATUS_RISK, "dkly IP Terminal\n本机出口检测失败")
                 return
             assessment = assess_ip(info)
@@ -481,11 +664,12 @@ class App(Dialogs):
             "assessment": assessment,
         }
         self.bar_badge.set_level(level)
+        self.orb_icon.set_level(level)
         set_icon(self.root, level)
         self._tray.update(level, format_tray_tooltip(info, assessment))
         self._refresh_bar_title()
         if change is not None:
-            self.set_status(change["message"], LEVEL_COLOR.get(level, ACCENT))
+            self.set_status(change["message"], self._level_color(level))
             if change["became_risk"] and alert_on_risk_enabled(self.cfg):
                 self._tray.notify("出口 IP 存在风险",
                                   "%s\n%s" % (change["message"], assessment["headline"]),
@@ -494,17 +678,25 @@ class App(Dialogs):
 
     def _save_geometry(self):
         self.root.update_idletasks()
-        height = self._expanded_height if self.collapsed else self.root.winfo_height()
-        geometry = "%dx%d+%d+%d" % (
-            self.root.winfo_width(), height,
-            self.root.winfo_x(), self.root.winfo_y())
-        return self._save_config(dict(self.cfg, geometry=geometry, topmost=self.topmost))
+        if self.collapsed:
+            width = self._expanded_width
+            height = self._expanded_height
+            x = self.root.winfo_x() + ORB_SIZE - width
+            y = self.root.winfo_y()
+        else:
+            width = self.root.winfo_width()
+            height = self.root.winfo_height()
+            x = self.root.winfo_x()
+            y = self.root.winfo_y()
+        geometry = "%dx%d+%d+%d" % (width, height, x, y)
+        return self._save_config(dict(self.cfg, geometry=geometry, topmost=self.topmost,
+                                      theme=self.theme_id))
 
     def _save_config(self, cfg):
         try:
             save_config(cfg)
         except OSError:
-            self.set_status("配置保存失败", RED)
+            self.set_status("配置保存失败", self.palette["red"])
             return False
         self.cfg = cfg
         return True
@@ -513,7 +705,7 @@ class App(Dialogs):
         try:
             save_history(items)
         except OSError:
-            self.set_status("历史保存失败", RED)
+            self.set_status("历史保存失败", self.palette["red"])
             return False
         self.history = items
         return True
@@ -536,7 +728,6 @@ class App(Dialogs):
             self._clear_clipboard_hint()
             return
         candidate = clipboard_candidate(text)
-        # Tk may process a pending edit or Return while fetching the clipboard.
         if self.entry.get() or not self.cfg.get("clipboard_hint", True):
             return
         if not candidate:
@@ -544,11 +735,11 @@ class App(Dialogs):
             return
         self._clipboard_hint = candidate
         self._clipboard_prompt.configure(text="回车查询剪贴板：" + candidate)
-        self._clipboard_prompt.place(x=9, rely=0.5, relwidth=1, width=-18, anchor="w")
+        self._clipboard_prompt.place(x=10, rely=0.5, relwidth=1, width=-20, anchor="w")
 
     def check_self_ip(self):
         if self.busy:
-            self.set_status("上一个查询还没结束", ACCENT)
+            self.set_status("上一个查询还没结束", self.palette["accent"])
             return
         self._query_text.set("")
         self._clear_clipboard_hint()
@@ -556,7 +747,7 @@ class App(Dialogs):
 
     def run_query(self, *, use_clipboard_hint=False):
         if self.busy:
-            self.set_status("上一个查询还没结束", ACCENT)
+            self.set_status("上一个查询还没结束", self.palette["accent"])
             return
         query = self.entry.get().strip()
         if use_clipboard_hint and not query and self._clipboard_hint:
@@ -565,9 +756,9 @@ class App(Dialogs):
         key = self.cfg.get("api_key") or None
         is_self = (query == "")
         self.busy = True
-        self.set_status("正在检测本机出口…" if is_self else "查询中…", ACCENT)
+        self.set_status("正在检测本机出口…" if is_self else "查询中…", self.palette["accent"])
         self.card_badge.set_level(STATUS_BUSY)
-        self.status_strip.configure(bg=ACCENT)
+        self.status_strip.configure(bg=self.palette["accent"])
         if is_self:
             self.bar_badge.set_level(STATUS_BUSY)
 
@@ -589,6 +780,7 @@ class App(Dialogs):
         run_background(self.root, self.root, work, done)
 
     def _render(self, result):
+        p = self.palette
         self.busy = False
         self.last_result = result
         self._showing_self = bool(result.get("self_check"))
@@ -598,25 +790,25 @@ class App(Dialogs):
 
         if result["kind"] == "error":
             self._set_mode_dns(False)
-            self.card_badge.set_level(STATUS_RISK, "! 查询失败")
-            self.status_strip.configure(bg=RED)
+            self.card_badge.set_level(STATUS_RISK)
+            self.status_strip.configure(bg=p["red"])
             if result.get("self_check"):
                 self.bar_badge.set_level(STATUS_RISK)
+                self.orb_icon.set_level(STATUS_RISK)
                 self._tray.update(STATUS_RISK, "dkly IP Terminal\n本机出口检测失败")
-            self.ip_label.configure(text="查询失败", fg=RED)
-            self.verdict_label.configure(text=result["code"] or "ERROR", fg=RED)
+            self.ip_label.configure(text="查询失败", fg=p["red"])
+            self.verdict_label.configure(text=result["code"] or "ERROR", fg=p["red"])
             self.sub_label.configure(text=result["query"] or "本机出口检测")
-            self._set_info_row(self.geo_row, self.geo_label, result["error"], fg=RED)
+            self._set_info_row(self.geo_row, self.geo_label, result["error"], fg=p["red"])
             self._set_info_row(self.net_row, self.net_label, "")
             self._set_info_row(self.tz_row, self.tz_label, "")
-            self.set_status("失败 · %s" % (result["code"] or "ERROR"), RED)
+            self.set_status("失败 · %s" % (result["code"] or "ERROR"), p["red"])
             return
 
         if result["kind"] == "dns":
             self._render_dns(result)
         else:
             self._render_ip(result)
-        # 记入历史（本机公网/私有查询也记查询串）
         q = (result.get("query") or "").strip()
         if q:
             self._save_history(add_history(self.history, q, result["kind"], summarize(result)))
@@ -630,20 +822,21 @@ class App(Dialogs):
         else:
             self.dns_box.pack_forget()
             if not self.info_frame.winfo_ismapped():
-                self.info_frame.pack(fill="x", padx=14, pady=(8, 0))
+                self.info_frame.pack(fill="x", padx=14, pady=(10, 0))
             if not self.pills.winfo_ismapped():
-                self.pills.pack(fill="x", padx=14, pady=(10, 10))
+                self.pills.pack(fill="x", padx=14, pady=(10, 12))
 
     def _render_ip(self, result):
+        p = self.palette
         info = result["data"]
         assessment = assess_ip(info)
         level = assessment["level"]
-        color = LEVEL_COLOR.get(level, FG)
+        color = self._level_color(level)
 
         self._set_mode_dns(False)
-        self.status_strip.configure(bg=STRIP_COLOR.get(level, LINE))
+        self.status_strip.configure(bg=self._strip_color(level))
         self.card_badge.set_level(level)
-        self.ip_label.configure(text=info.get("ip") or "—", fg=FG)
+        self.ip_label.configure(text=info.get("ip") or "—", fg=p["fg"])
         self.verdict_label.configure(text=assessment["headline"], fg=color)
 
         change = None
@@ -651,6 +844,7 @@ class App(Dialogs):
             change = self._apply_egress(info, assessment)
         elif self._egress is None:
             self.bar_badge.set_level(level)
+            self.orb_icon.set_level(level)
 
         head = []
         if result.get("self_check"):
@@ -664,15 +858,17 @@ class App(Dialogs):
         self.sub_label.configure(text=" · ".join(head) or "")
 
         if info.get("bogon"):
-            self._set_info_row(self.geo_row, self.geo_label, "私有 / 保留地址", fg=MUTED)
-            self._set_info_row(self.net_row, self.net_label, info.get("note") or "无地理位置数据")
+            self._set_info_row(self.geo_row, self.geo_label, "私有 / 保留地址", fg=p["muted"])
+            self._set_info_row(self.net_row, self.net_label, info.get("note") or "无地理位置数据",
+                               fg=p["muted"])
             self._set_info_row(self.tz_row, self.tz_label, "")
-            self.set_status("bogon · 不消耗额度", MUTED)
+            self.set_status("bogon · 不消耗额度", p["muted"])
             return
 
         geo = [x for x in (info.get("cc"), info.get("country"), info.get("region"),
                            info.get("city"), info.get("postal")) if x]
-        self._set_info_row(self.geo_row, self.geo_label, " · ".join(geo) or "位置未知", fg=ACCENT)
+        self._set_info_row(self.geo_row, self.geo_label, " · ".join(geo) or "位置未知",
+                           fg=p["fg"])
 
         net = []
         if info.get("org"):
@@ -684,7 +880,8 @@ class App(Dialogs):
         ctype = CONN_LABEL.get(info.get("conn_type") or "")
         if ctype:
             net.append(ctype)
-        self._set_info_row(self.net_row, self.net_label, " · ".join(net) or "网络未知")
+        self._set_info_row(self.net_row, self.net_label, " · ".join(net) or "网络未知",
+                           fg=p["muted"])
 
         tz = []
         if info.get("tz"):
@@ -695,7 +892,7 @@ class App(Dialogs):
             tz.append(format_tz_offset(info["tz_offset"]))
         if info.get("lat") is not None and info.get("lon") is not None:
             tz.append("%.4f, %.4f" % (info["lat"], info["lon"]))
-        self._set_info_row(self.tz_row, self.tz_label, " · ".join(tz))
+        self._set_info_row(self.tz_row, self.tz_label, " · ".join(tz), fg=p["muted"])
 
         sec = info.get("sec") or {}
         pairs = [
@@ -720,13 +917,14 @@ class App(Dialogs):
             self.set_status("%s · %s" % (assessment["headline"], mode), color)
 
     def _render_dns(self, result):
+        p = self.palette
         data = result["data"]
         self._set_mode_dns(True)
-        self.status_strip.configure(bg=BLUE)
-        self.card_badge.set_level(STATUS_IDLE, "DNS")
-        self.ip_label.configure(text=data.get("query") or result["query"], fg=BLUE)
+        self.status_strip.configure(bg=p["blue"])
+        self.card_badge.set_level(STATUS_IDLE)
+        self.ip_label.configure(text=data.get("query") or result["query"], fg=p["blue"])
         total = sum(len(v) for v in (data.get("records") or {}).values())
-        self.verdict_label.configure(text="共 %d 条记录" % total, fg=BLUE)
+        self.verdict_label.configure(text="DNS · %d 条" % total, fg=p["blue"])
         bits = ["DNS"]
         if data.get("type"):
             bits.append(data["type"])
@@ -742,7 +940,7 @@ class App(Dialogs):
                 lines.append("      %s" % extra)
         self._set_dns_text("\n".join(lines) or "没有记录")
         self.set_status("DNS 记录 %d 条 · %s" % (
-            total, "带 key" if self.cfg.get("api_key") else "免 key"), GREEN_FG)
+            total, "带 key" if self.cfg.get("api_key") else "免 key"), p["green_fg"])
 
     def _set_dns_text(self, text):
         box = self.dns_box
@@ -755,19 +953,20 @@ class App(Dialogs):
     def _pill(self, name, value, severity=STATUS_RISK):
         if value is None:
             return
+        p = self.palette
         if value:
             if severity == STATUS_WARN:
-                bg, fg = ACCENT, "#1a1200"
+                bg, fg = p["warn"], "#1a1200"
             else:
-                bg, fg = RED, "#ffffff"
+                bg, fg = p["red"], "#ffffff"
         else:
-            bg, fg = CARD2, DIM
+            bg, fg = p["card2"], p["dim"]
         label = tk.Label(self.pills, text="%s %s" % (name, "✓" if value else "×"),
-                         bg=bg, fg=fg, font=self.f_tiny, padx=7, pady=2)
+                         bg=bg, fg=fg, font=self.f_tiny, padx=8, pady=3)
         label.pack(side="left", padx=(0, 6))
 
-    def set_status(self, text, color=MUTED):
-        self.status.configure(text=text, fg=color)
+    def set_status(self, text, color=None):
+        self.status.configure(text=text, fg=color or self.palette["muted"])
 
     def copy_result(self):
         if self.last_result:
@@ -776,13 +975,14 @@ class App(Dialogs):
     def _clipboard(self, text):
         self.root.clipboard_clear()
         self.root.clipboard_append(text)
-        self.set_status("已复制到剪贴板", GREEN_FG)
+        self.set_status("已复制到剪贴板", self.palette["green_fg"])
 
     def _context_menu(self, event):
         """结果区右键菜单。"""
+        p = self.palette
         result = self.last_result
-        menu = tk.Menu(self.root, tearoff=0, bg=CARD2, fg=FG,
-                       activebackground=ACCENT, activeforeground="#1a1200")
+        menu = tk.Menu(self.root, tearoff=0, bg=p["card"], fg=p["fg"],
+                       activebackground=p["accent"], activeforeground=p["accent_fg"])
         ip = None
         if result and result.get("kind") == "ip":
             ip = (result.get("data") or {}).get("ip")
@@ -808,16 +1008,17 @@ class App(Dialogs):
         try:
             import webbrowser
             webbrowser.open(url)
-            self.set_status("已在浏览器打开", GREEN_FG)
+            self.set_status("已在浏览器打开", self.palette["green_fg"])
         except Exception as exc:
-            self.set_status("打开失败：%s" % exc, RED)
+            self.set_status("打开失败：%s" % exc, self.palette["red"])
 
     # -------------------------------------------------- 设置
 
     def _update_mode_hint(self):
+        p = self.palette
         if self.cfg.get(KEY_DECRYPT_FAILED):
-            self.set_status("已保存的 API key 无法解密，请重新填写", RED)
+            self.set_status("已保存的 API key 无法解密，请重新填写", p["red"])
         elif self.cfg.get("api_key"):
-            self.set_status("就绪 · 已配置 API key", GREEN_FG)
+            self.set_status("就绪 · 已配置 API key", p["green_fg"])
         else:
-            self.set_status("就绪 · 免 key 模式", DIM)
+            self.set_status("就绪 · 免 key 模式", p["dim"])
