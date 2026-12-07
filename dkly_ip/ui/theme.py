@@ -1,16 +1,18 @@
 import tkinter.font as tkfont
 
 
-BG = "#0f1115"
-CARD = "#171a21"
-CARD2 = "#1d2129"
-LINE = "#2a2f3a"
-FG = "#e6edf3"
-MUTED = "#8b949e"
-DIM = "#5b6472"
-ACCENT = "#f9a825"
-GREEN = "#3fb950"
-RED = "#f85149"
+BG = "#0d1016"
+CARD = "#151922"
+CARD2 = "#1c212c"
+LINE = "#262c38"
+DIVIDER = "#202632"
+FG = "#edf2f7"
+MUTED = "#94a0b2"
+DIM = "#636e7f"
+ACCENT = "#f5a623"
+GREEN = "#2ea043"
+GREEN_FG = "#3fb950"
+RED = "#e5484d"
 BLUE = "#58a6ff"
 
 
