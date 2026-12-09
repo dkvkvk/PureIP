@@ -369,6 +369,7 @@ class App(Dialogs):
         self.wrap.configure(bg=p["bg"])
         self.bar.configure(bg=p["bg"])
         self.bar_badge.set_palette(p, bg=p["bg"])
+        self.title_label.configure(bg=p["bg"])
         self._refresh_bar_title()
         for label, color_key in self._bar_buttons:
             key = ("accent" if self.topmost else "dim") if label is self.btn_pin else color_key

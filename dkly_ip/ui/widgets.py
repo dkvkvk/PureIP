@@ -60,7 +60,7 @@ def apply_window_shape(root, shape, width, height, radius=26):
                        (wintypes.HWND, wintypes.HRGN, wintypes.BOOL), ctypes.c_int)
         delete_obj = bind(gdi32, "DeleteObject", (ctypes.c_void_p,), wintypes.BOOL)
         if shape == "circle":
-            inset = max(2, int(min(width, height) * 0.05))
+            inset = max(4, int(min(width, height) * 0.07))
             create_ellipse = bind(
                 gdi32, "CreateEllipticRgn",
                 (ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int),
