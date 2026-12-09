@@ -1,19 +1,22 @@
+import threading
 import tkinter as tk
 from datetime import datetime
 from tkinter import filedialog
 
 from .. import __version__
-from ..api import ApiError, BULK_LIMIT, clear_cache, lookup_bulk, lookup_ip
+from ..api import ApiError, clear_cache, lookup_ip
 from ..autostart import SUPPORTED as AUTOSTART_SUPPORTED, is_autostart_enabled, set_autostart
 from ..config import (KEY_DECRYPT_FAILED, add_history, alert_on_risk_enabled,
                       auto_check_self_enabled, auto_shrink_orb_enabled, close_to_tray_enabled,
                       filter_history, global_hotkey_enabled, monitor_interval_seconds)
 from ..env_check import PROBE_SERVICES, check_environment, compute_risk_score, run_full_diagnostics
-from ..export import bulk_rows_to_csv
+from ..export import BLOCKLIST_FORMATS, export_blocklist, scan_rows_to_csv
 from ..formatting import clip
 from ..reputation import SIGNALS, SOURCES, build_reputation
+from ..scanner import (SCAN_LIMIT, extract_ips_with_counts, filter_scan_entries,
+                       is_local_ip, scan_ips_batch)
 from ..status import STATUS_CLEAN, STATUS_RISK, STATUS_WARN
-from ..validate import extract_ips, parse_bulk_input
+from ..validate import parse_bulk_input
 from ..win_hotkey import SUPPORTED as HOTKEY_SUPPORTED
 from ..win_tray import SUPPORTED as TRAY_SUPPORTED
 from .geometry import screen_bounds
@@ -364,109 +367,343 @@ class Dialogs:
         run_checks(use_cache=True)
 
     def open_bulk(self):
-        win = self._make_dialog("批量查询", (600, 500), (-60, 20))
+        left, top, right, bottom = screen_bounds(self.root)
+        width = min(720, right - left - 16)
+        height = min(590, bottom - top - 24)
+        win = self._make_dialog("日志风险扫描", (width, height), (-80, 16))
         if win is None:
             return
         p = self.palette
 
-        tk.Label(win, text="批量 IP 查询（最多 %d 个）" % BULK_LIMIT, bg=p["bg"], fg=p["accent"],
-                 font=self.f_big, anchor="w").pack(fill="x", padx=16, pady=(14, 4))
-        tk.Label(win, text="用换行、空格、逗号或分号分隔。免 key 模式逐个查询，较慢。",
-                 bg=p["bg"], fg=p["dim"], font=self.f_tiny, anchor="w").pack(fill="x", padx=16)
+        # 底部按钮栏优先 pack，防止高分屏裁切
+        btnbar = tk.Frame(win, bg=p["bg"])
+        btnbar.pack(side="bottom", fill="x", padx=16, pady=(6, 14))
+
+        # 顶部标题 + 导入日志文件
+        head = tk.Frame(win, bg=p["bg"])
+        head.pack(fill="x", padx=16, pady=(12, 2))
+        tk.Label(head, text="PureIP · 入站日志风险扫描", bg=p["bg"], fg=p["accent"],
+                 font=self.f_big, anchor="w").pack(side="left")
+
+        tk.Label(
+            win,
+            text="粘贴 Nginx / SSH / 防火墙日志或 IP 列表（单次最多 %d 个唯一 IP），双击结果行可在主窗深度复核" % SCAN_LIMIT,
+            bg=p["bg"], fg=p["dim"], font=self.f_tiny, anchor="w",
+        ).pack(fill="x", padx=16, pady=(0, 6))
 
         entry = tk.Text(win, bg=p["card2"], fg=p["fg"], insertbackground=p["accent"], relief="flat",
                         font=self.f_mono, height=4, highlightthickness=1,
                         highlightbackground=p["line"])
-        entry.pack(fill="x", padx=16, pady=10)
+        entry.pack(fill="x", padx=16, pady=(0, 6))
         entry.focus_set()
 
-        extract_mode = tk.BooleanVar(master=win, value=False)
-        tk.Checkbutton(win, text="从文本中提取 IP", variable=extract_mode, bg=p["bg"], fg=p["fg"],
-                       activebackground=p["bg"], activeforeground=p["fg"], selectcolor=p["card2"],
-                       font=self.f_ui, highlightthickness=0).pack(anchor="w", padx=16, pady=(0, 6))
+        # 选项行
+        opts = tk.Frame(win, bg=p["bg"])
+        opts.pack(fill="x", padx=16, pady=(0, 6))
+        extract_mode = tk.BooleanVar(master=win, value=True)
+        skip_local = tk.BooleanVar(master=win, value=True)
+        for text, var in (("从日志文本提取 IP（统计频次）", extract_mode), ("忽略内网/回环 IP", skip_local)):
+            tk.Checkbutton(
+                opts, text=text, variable=var, bg=p["bg"], fg=p["fg"],
+                activebackground=p["bg"], activeforeground=p["fg"], selectcolor=p["card2"],
+                font=self.f_ui_s, highlightthickness=0,
+            ).pack(side="left", padx=(0, 14))
 
-        btnbar = tk.Frame(win, bg=p["bg"])
-        btnbar.pack(side="bottom", fill="x", padx=16, pady=(6, 14))
+        # 进度条
+        prog_bg = tk.Frame(win, bg=p["card2"], height=4)
+        prog_bg.pack(fill="x", padx=16, pady=(0, 6))
+        prog_bg.pack_propagate(False)
+        prog_fill = tk.Frame(prog_bg, bg=p["accent"], height=4)
 
+        # 汇总条 + 筛选标签
+        summary_bar = tk.Frame(win, bg=p["bg"])
+        summary_bar.pack(fill="x", padx=16, pady=(0, 6))
+        summary_label = tk.Label(summary_bar, text="就绪 · 支持直接粘贴日志或点击右上角导入文件",
+                                 bg=p["bg"], fg=p["muted"], font=self.f_ui_s, anchor="w")
+        summary_label.pack(side="left", fill="x", expand=True)
+
+        filter_bar = tk.Frame(win, bg=p["bg"])
+        filter_bar.pack(fill="x", padx=16, pady=(0, 6))
+        active_filter = ["all"]
+        filter_buttons = {}
+
+        # 结果区
         cols = tk.Frame(win, bg=p["bg"])
         cols.pack(fill="both", expand=True, padx=16)
-        cols.columnconfigure(0, weight=1)
 
         result = tk.Text(cols, bg=p["card"], fg=p["fg"], font=self.f_mono, relief="flat", bd=0,
                          highlightthickness=1, highlightbackground=p["line"], wrap="none",
-                         width=1, height=1)
-        scroll = tk.Scrollbar(cols, command=result.yview, bg=p["card2"], troughcolor=p["card"], width=10)
-        scroll.pack(side="right", fill="y")
+                         width=1, height=1, cursor="arrow")
+        scroll_y = tk.Scrollbar(cols, command=result.yview, bg=p["card2"], troughcolor=p["card"], width=10)
+        scroll_x = tk.Scrollbar(cols, orient="horizontal", command=result.xview,
+                                bg=p["card2"], troughcolor=p["card"], width=10)
+        scroll_y.pack(side="right", fill="y")
+        scroll_x.pack(side="bottom", fill="x")
         result.pack(side="left", fill="both", expand=True)
-        result.configure(yscrollcommand=scroll.set, state="disabled")
+        result.configure(yscrollcommand=scroll_y.set, xscrollcommand=scroll_x.set, state="disabled")
+        result.tag_configure("risk", foreground=p["red"])
+        result.tag_configure("warn", foreground=p["warn_fg"])
+        result.tag_configure("clean", foreground=p["green_fg"])
         result.tag_configure("err", foreground=p["red"])
-        last_rows, last_invalid = [], []
+        result.tag_configure("muted", foreground=p["dim"])
+        result.tag_configure("head", foreground=p["muted"])
 
-        def show(lines):
+        last_entries = []
+        last_invalid = []
+        last_summary = None
+        imported_counts = {}
+        line_ips = {}
+        cancel_holder = [None]
+
+        def set_progress(done, total):
+            if not win.winfo_exists():
+                return
+            ratio = min(1.0, max(0.0, done / float(total))) if total else 0.0
+            if ratio <= 0:
+                prog_fill.place_forget()
+            else:
+                prog_fill.place(x=0, y=0, relwidth=ratio, relheight=1.0)
+            summary_label.configure(text="正在扫描… %d / %d" % (done, total), fg=p["accent"])
+
+        def show_lines(lines):
+            line_ips.clear()
             result.configure(state="normal")
             result.delete("1.0", "end")
-            for text, tag in lines:
+            for idx, item in enumerate(lines, start=1):
+                text, tag = item[0], item[1]
+                ip_val = item[2] if len(item) > 2 else None
+                if ip_val:
+                    line_ips[idx] = ip_val
                 result.insert("end", text + "\n", tag)
             result.configure(state="disabled")
 
-        def do_query():
-            nonlocal last_rows, last_invalid
+        def update_filter_styles():
+            counts = {
+                "all": len(last_entries),
+                "risk": sum(1 for e in last_entries if e["level"] == STATUS_RISK),
+                "warn_risk": sum(1 for e in last_entries if e["level"] in (STATUS_RISK, STATUS_WARN)),
+                "clean": sum(1 for e in last_entries if e["level"] == STATUS_CLEAN),
+            }
+            labels = {
+                "all": "全部 (%d)" % counts["all"],
+                "risk": "高风险 (%d)" % counts["risk"],
+                "warn_risk": "注意+风险 (%d)" % counts["warn_risk"],
+                "clean": "纯净 (%d)" % counts["clean"],
+            }
+            for mode, btn in filter_buttons.items():
+                is_on = mode == active_filter[0]
+                btn.configure(
+                    text=labels[mode],
+                    bg=p["accent"] if is_on else p["card2"],
+                    fg=p["accent_fg"] if is_on else p["muted"],
+                )
+
+        def render_filtered():
+            update_filter_styles()
+            visible = filter_scan_entries(last_entries, active_filter[0])
+            if not visible and not last_invalid:
+                show_lines([("当前筛选条件下无匹配 IP", "muted")])
+                return
+            lines = [
+                ("%-6s %-4s %-5s %-16s %-13s %-22s %s" % (
+                    "等级", "风险", "次数", "IP 地址", "位置", "网络 / 组织", "判定摘要"), "head"),
+                ("-" * 92, "muted"),
+            ]
+            level_badge = {
+                STATUS_RISK: ("高风险", "risk"),
+                STATUS_WARN: ("注意", "warn"),
+                STATUS_CLEAN: ("纯净", "clean"),
+                "error": ("失败", "err"),
+            }
+            for item in visible:
+                badge, tag = level_badge.get(item["level"], ("未知", "muted"))
+                score_s = "%3d" % item["score"] if item["score"] >= 0 else "  -"
+                cnt_s = "%4dx" % item["count"]
+                place = "/".join(x for x in (item["cc"], item["city"]) if x) or "-"
+                org = clip(item["org"] or "-", 20)
+                if item["error"]:
+                    detail = "ERROR: %s" % item["error"]
+                else:
+                    detail = item["reasons"][0] if item["reasons"] else item["label"]
+                row_text = "%-6s %s  %s %-16s %-13s %-22s %s" % (
+                    badge, score_s, cnt_s, item["ip"], clip(place, 12), org, detail
+                )
+                lines.append((row_text, tag, item["ip"]))
+            if active_filter[0] == "all" and last_invalid:
+                for bad in last_invalid:
+                    lines.append(("%-6s  -     -   %-16s 不是合法 IP" % ("非法", bad), "err"))
+            show_lines(lines)
+
+        def set_filter(mode):
+            active_filter[0] = mode
+            if last_entries or last_invalid:
+                render_filtered()
+            else:
+                update_filter_styles()
+
+        for mode, text in (("all", "全部 (0)"), ("risk", "高风险 (0)"),
+                           ("warn_risk", "注意+风险 (0)"), ("clean", "纯净 (0)")):
+            b = button(filter_bar, text, lambda m=mode: set_filter(m),
+                       bg=p["card2"], fg=p["muted"], font=self.f_tiny, padx=8, pady=2)
+            b.pack(side="left", padx=(0, 6))
+            filter_buttons[mode] = b
+        update_filter_styles()
+
+        def on_double_click(event):
+            index = result.index("@%d,%d" % (event.x, event.y))
+            line_no = int(index.split(".")[0])
+            ip_val = line_ips.get(line_no)
+            if ip_val:
+                self.query_value(ip_val)
+                self.set_status("已在主窗口复核 %s" % ip_val, p["accent"])
+
+        result.bind("<Double-Button-1>", on_double_click)
+
+        def import_log_file():
+            path = filedialog.askopenfilename(
+                parent=win,
+                title="选择日志文件",
+                filetypes=[
+                    ("日志与文本文件", "*.log *.txt *.csv *.json"),
+                    ("所有文件", "*.*"),
+                ],
+            )
+            if not path:
+                return
+            try:
+                with open(path, "r", encoding="utf-8", errors="replace") as fh:
+                    raw = fh.read(5 * 1024 * 1024)
+            except OSError as exc:
+                export_status.configure(text="读取失败：%s" % exc, fg=p["red"])
+                return
+            extract_mode.set(True)
+            ips, counts, skipped = extract_ips_with_counts(raw, exclude_local=skip_local.get())
+            if not ips:
+                export_status.configure(text="文件中未提取到公网 IP", fg=p["warn_fg"])
+                return
+            # 若日志很大，直接填入提取后的高优先级 IP 列表（附频次注释便于用户预览），并保留真实日志频次
+            preview_ips = ips[:SCAN_LIMIT]
+            imported_counts.clear()
+            for ip in preview_ips:
+                imported_counts[ip] = counts[ip]
+            entry.delete("1.0", "end")
+            entry.insert("1.0", "\n".join("%s  # %dx" % (ip, counts[ip]) for ip in preview_ips))
+            extra = "（共 %d 个唯一 IP，已取最高频前 %d 个）" % (len(ips), SCAN_LIMIT) if len(ips) > SCAN_LIMIT else ""
+            skip_note = " · 已忽略 %d 次内网" % skipped if skipped else ""
+            summary_label.configure(
+                text="已导入文件：提取 %d 个唯一 IP%s%s，点击「开始扫描」" % (len(preview_ips), extra, skip_note),
+                fg=p["accent"],
+            )
+            export_status.configure(text="已载入日志", fg=p["green_fg"])
+
+        button(head, "导入日志文件", import_log_file, bg=p["card2"], fg=p["fg"],
+               font=self.f_ui_s, padx=10, pady=2).pack(side="right")
+
+        def current_export_entries():
+            visible = filter_scan_entries(last_entries, active_filter[0])
+            return [e for e in visible if e["level"] != "error"]
+
+        def do_scan_or_cancel():
+            nonlocal last_entries, last_invalid, last_summary
+            if cancel_holder[0] is not None:
+                cancel_holder[0].set()
+                go.configure(text="正在中止…", state="disabled")
+                return
+
             text = entry.get("1.0", "end")
             extracting = extract_mode.get()
-            ips, invalid = (extract_ips(text), []) if extracting else parse_bulk_input(text)
-            last_rows, last_invalid = [], []
-            export_status.configure(text="")
-            invalid_rows = [("%-16s  不是合法 IP" % ip, "err") for ip in invalid]
-            if not ips:
-                last_invalid = invalid
-                show(invalid_rows or [("请先输入 IP", "err")])
-                return
-            if len(ips) > BULK_LIMIT:
-                count = "共提取到 %d 个" if extracting else "当前 %d 个"
-                message = "一次最多 %d 个 IP（%s）" % (BULK_LIMIT, count % len(ips))
-                show([(message, "err")] + invalid_rows)
-                return
-            key = self.cfg.get("api_key") or None
-            go.configure(state="disabled", text="查询中…")
-            show([("查询中…", "")] + invalid_rows)
-
-            def done(rows, error):
-                nonlocal last_rows, last_invalid
-                go.configure(state="normal", text="查询")
-                last_invalid = invalid
-                if error is not None:
-                    message = str(error) if isinstance(error, ApiError) else "查询失败：%s" % error
-                    last_rows = [(ip, None, message) for ip in ips]
-                    show([(message, "err")] + invalid_rows)
-                    self.set_status("批量查询失败", p["red"])
-                    return
-                last_rows = rows
-                show_bulk(rows, invalid_rows)
-
-            run_background(self.root, win, lambda: lookup_bulk(ips, key), done)
-
-        def show_bulk(rows, invalid_rows):
-            lines = []
-            history = self.history
-            for ip, info, error in rows:
-                if error is not None:
-                    lines.append(("%-16s  ERROR: %s" % (ip, error), "err"))
-                    continue
-                place = " / ".join(x for x in (info.get("cc"), info.get("city")) if x) or "?"
-                org = clip(info.get("org") or "?", 24)
-                asn = "AS%s" % info["asn"] if info.get("asn") else "-"
-                sec = info.get("sec") or {}
-                flags = [label for label, key in (("VPN", "vpn"), ("代理", "proxy"), ("Tor", "tor"))
-                         if sec.get(key)]
-                tag = (" [" + ",".join(flags) + "]") if flags else ""
-                lines.append(("%-16s  %-14s  %-24s  %-9s%s" % (ip, place, org, asn, tag), ""))
-                history = add_history(history, ip, "ip", place)
-            show(lines + invalid_rows or [("无结果", "")])
-            if history is self.history:
-                self.set_status("批量查询失败", p["red"])
+            ignore_local = skip_local.get()
+            counts = {}
+            skipped_local = 0
+            if extracting:
+                ips, counts, skipped_local = extract_ips_with_counts(text, exclude_local=ignore_local)
+                if imported_counts and all(ip in imported_counts and counts.get(ip) == 1 for ip in ips):
+                    counts = {ip: imported_counts[ip] for ip in ips}
+                    ips = sorted(ips, key=lambda ip: -counts[ip])
+                else:
+                    imported_counts.clear()
+                invalid = []
             else:
-                self.set_status("批量查询完成 · %d 个 IP" % len(rows), p["green_fg"])
-                self._save_history(history)
+                imported_counts.clear()
+                ips, invalid = parse_bulk_input(text)
+                if ignore_local:
+                    before = len(ips)
+                    ips = [ip for ip in ips if not is_local_ip(ip)]
+                    skipped_local = before - len(ips)
+                counts = {ip: 1 for ip in ips}
+
+            last_entries, last_invalid, last_summary = [], invalid, None
+            export_status.configure(text="")
+            if not ips:
+                msg = "未提取到可扫描的公网 IP" if skipped_local else "请先输入或导入包含 IP 的文本"
+                show_lines([(msg, "err")] + [("%-16s  不是合法 IP" % bad, "err") for bad in invalid])
+                update_filter_styles()
+                return
+            truncated = 0
+            if len(ips) > SCAN_LIMIT:
+                truncated = len(ips) - SCAN_LIMIT
+                ips = ips[:SCAN_LIMIT]
+
+            key = self.cfg.get("api_key") or None
+            cancel_event = threading.Event()
+            cancel_holder[0] = cancel_event
+            go.configure(text="中止扫描", bg=p["red"], fg="#ffffff")
+            set_progress(0, len(ips))
+            show_lines([("正在并发扫描 %d 个唯一 IP…" % len(ips), "muted")])
+
+            def on_progress(done_n, total_n):
+                if win.winfo_exists():
+                    self.root.after(0, lambda d=done_n, t=total_n: set_progress(d, t))
+
+            def done(scan_res, error):
+                nonlocal last_entries, last_summary
+                cancel_holder[0] = None
+                go.configure(state="normal", text="开始扫描", bg=p["accent"], fg=p["accent_fg"])
+                prog_fill.place_forget()
+                if error is not None:
+                    message = str(error) if isinstance(error, ApiError) else "扫描失败：%s" % error
+                    show_lines([(message, "err")])
+                    summary_label.configure(text=message, fg=p["red"])
+                    self.set_status("日志扫描失败", p["red"])
+                    return
+
+                last_entries = scan_res["entries"]
+                last_summary = scan_res["summary"]
+                s = last_summary
+                top_cc = " ".join("%s(%d)" % (cc, n) for cc, n in s["top_countries"])
+                parts = [
+                    "共 %d IP" % s["total"],
+                    "高风险 %d" % s["risk"],
+                    "注意 %d" % s["warn"],
+                    "纯净 %d" % s["clean"],
+                ]
+                if top_cc:
+                    parts.append("Top: " + top_cc)
+                if truncated:
+                    parts.append("已截断前 %d" % SCAN_LIMIT)
+                if scan_res.get("cancelled"):
+                    parts.append("已中止")
+                summary_color = p["red"] if s["risk"] else (p["warn_fg"] if s["warn"] else p["green_fg"])
+                summary_label.configure(text=" · ".join(parts), fg=summary_color)
+                active_filter[0] = "all"
+                render_filtered()
+
+                # 将前 10 条高风险/有效结果写入历史
+                history = self.history
+                for item in last_entries[:10]:
+                    if item["info"]:
+                        place = " / ".join(x for x in (item["cc"], item["city"]) if x) or "?"
+                        history = add_history(history, item["ip"], "ip", place)
+                if history is not self.history:
+                    self._save_history(history)
+                self.set_status("日志扫描完成 · %d IP（高风险 %d）" % (s["total"], s["risk"]), summary_color)
+
+            run_background(
+                self.root, win,
+                lambda: scan_ips_batch(ips, key, counts=counts, progress_cb=on_progress,
+                                       cancel_event=cancel_event),
+                done,
+            )
 
         def export_csv():
             def status(text, color=None):
@@ -474,34 +711,87 @@ class Dialogs:
                 export_status.configure(text=text, fg=c)
                 self.set_status(text, c)
 
-            if not last_rows and not last_invalid:
+            visible = filter_scan_entries(last_entries, active_filter[0])
+            if not visible and not last_invalid:
                 status("没有可导出的结果", p["red"])
                 return
             try:
                 path = filedialog.asksaveasfilename(
-                    parent=win, title="导出 CSV", defaultextension=".csv",
-                    initialfile=datetime.now().strftime("pureip-bulk-%Y%m%d-%H%M%S.csv"),
+                    parent=win, title="导出扫描结果 CSV", defaultextension=".csv",
+                    initialfile=datetime.now().strftime("pureip-scan-%Y%m%d-%H%M%S.csv"),
                     filetypes=[("CSV 文件", "*.csv"), ("所有文件", "*.*")],
                 )
                 if not path:
                     status("已取消导出")
                     return
+                invalid_to_export = last_invalid if active_filter[0] == "all" else ()
                 with open(path, "w", encoding="utf-8-sig", newline="") as output:
-                    output.write(bulk_rows_to_csv(last_rows, last_invalid))
+                    output.write(scan_rows_to_csv(visible, invalid_to_export))
             except (OSError, tk.TclError):
                 status("CSV 导出失败", p["red"])
             else:
                 status("CSV 导出成功", p["green_fg"])
 
-        go = button(btnbar, "查询", do_query, bg=p["accent"], fg=p["accent_fg"],
-                    font=self.f_ui_b, padx=18)
+        def export_rules(fmt, save_file=False):
+            targets = current_export_entries()
+            if not targets:
+                export_status.configure(text="当前列表无可导出的有效 IP", fg=p["red"])
+                return
+            content = export_blocklist(targets, fmt)
+            if not save_file:
+                self._clipboard(content)
+                export_status.configure(text="已复制 %d 条 %s 规则" % (len(targets), fmt), fg=p["green_fg"])
+                return
+            ext_map = {"nginx": ".conf", "iptables": ".sh", "netsh": ".bat", "plain": ".txt"}
+            ext = ext_map.get(fmt, ".txt")
+            path = filedialog.asksaveasfilename(
+                parent=win, title="保存封禁规则", defaultextension=ext,
+                initialfile=datetime.now().strftime("pureip-block-%s-%%Y%%m%%d%s" % (fmt, ext)),
+                filetypes=[("规则文件", "*" + ext), ("所有文件", "*.*")],
+            )
+            if not path:
+                return
+            try:
+                with open(path, "w", encoding="utf-8", newline="\n") as fh:
+                    fh.write(content + "\n")
+            except OSError:
+                export_status.configure(text="保存规则失败", fg=p["red"])
+            else:
+                export_status.configure(text="已保存 %d 条规则" % len(targets), fg=p["green_fg"])
+
+        def open_blocklist_menu(event=None):
+            menu = tk.Menu(win, tearoff=0, bg=p["card"], fg=p["fg"],
+                           activebackground=p["accent"], activeforeground=p["accent_fg"], bd=0)
+            for fmt, label in BLOCKLIST_FORMATS:
+                menu.add_command(label="复制 " + label, command=lambda f=fmt: export_rules(f, False))
+            menu.add_separator()
+            for fmt, label in BLOCKLIST_FORMATS:
+                menu.add_command(label="保存 " + label + "…", command=lambda f=fmt: export_rules(f, True))
+            bx = block_btn.winfo_rootx()
+            by = block_btn.winfo_rooty()
+            try:
+                menu.tk_popup(bx, by)
+            finally:
+                menu.grab_release()
+
+        go = button(btnbar, "开始扫描", do_scan_or_cancel, bg=p["accent"], fg=p["accent_fg"],
+                    font=self.f_ui_b, padx=14)
         go.pack(side="left")
         button(btnbar, "复制结果", lambda: self._clipboard(result.get("1.0", "end").strip()),
-               bg=p["card2"], fg=p["muted"], font=self.f_ui).pack(side="left", padx=(8, 0))
+               bg=p["card2"], fg=p["muted"], font=self.f_ui_s).pack(side="left", padx=(8, 0))
         button(btnbar, "导出 CSV", export_csv, bg=p["card2"], fg=p["muted"],
-               font=self.f_ui).pack(side="left", padx=(8, 0))
+               font=self.f_ui_s).pack(side="left", padx=(8, 0))
+        block_btn = button(btnbar, "封禁规则 ▾", open_blocklist_menu, bg=p["card2"], fg=p["fg"],
+                           font=self.f_ui_s)
+        block_btn.pack(side="left", padx=(8, 0))
         export_status = tk.Label(btnbar, bg=p["bg"], fg=p["muted"], font=self.f_tiny)
         export_status.pack(side="right")
+
+        def on_destroy(event):
+            if event.widget is win and cancel_holder[0] is not None:
+                cancel_holder[0].set()
+
+        win.bind("<Destroy>", on_destroy, add="+")
 
     def open_history(self):
         win = self._make_dialog("查询历史", (520, 400), (20, 20))
@@ -624,9 +914,10 @@ class Dialogs:
             "· 留空直接查询 → 查本机公网 IP\n"
             "· 切回窗口时，空输入框可提示剪贴板中的 IP 或域名，回车直接查询\n"
             "· 结果区右键：复制 IP / 复制位置 / 浏览器打开\n\n"
-            "【批量 / 历史】\n"
-            "· 点底部「批量」：一次最多查 10 个 IP，支持导出 Excel 兼容 CSV\n"
-            "· 勾选「从文本中提取 IP」可从日志提取 IPv4 和 IPv6 并去重\n"
+            "【入站日志风险扫描 / 历史】\n"
+            "· 点底部「扫描」：支持导入 .log/.txt/.csv/.json 日志或粘贴文本，自动提取公网 IP 并统计频次（单次最多 100 个）\n"
+            "· 扫描结果按风险分与出现频次自动排序，支持按高风险/注意/纯净筛选，双击任意 IP 可在主窗深度复核\n"
+            "· 支持导出含风险分的 CSV，以及一键生成 Nginx deny / iptables / Windows netsh / 纯 IP 封禁规则\n"
             "· 点底部「历史」：最近 50 条查询，支持按查询内容或摘要实时搜索\n\n"
             "【API Key】\n"
             "· 在「设置」填入 dklyIPdatabase 的免费 key，可先点「测试」确认有效，再保存\n"

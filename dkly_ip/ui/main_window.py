@@ -188,7 +188,7 @@ class App(Dialogs):
         self._foot_links = []
         for text, cmd in (
             ("体检", self.open_diagnostics),
-            ("批量", self.open_bulk),
+            ("扫描", self.open_bulk),
             ("历史", self.open_history),
             ("帮助", self.open_help),
             ("设置", self.open_settings),
