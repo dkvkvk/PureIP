@@ -1,14 +1,19 @@
 import unittest
 
+from dkly_ip.reputation import _dnsbl_summary, build_reputation
 from dkly_ip.status import (
     STATUS_CLEAN,
     STATUS_RISK,
     STATUS_WARN,
     assess_ip,
+    compute_risk_score,
     detect_egress_change,
     format_bar_summary,
     format_tray_tooltip,
 )
+
+
+CLEAR_AI = [{"name": name, "status": STATUS_CLEAN} for name in ("Claude", "ChatGPT", "Gemini")]
 
 
 class StatusTests(unittest.TestCase):
@@ -21,11 +26,15 @@ class StatusTests(unittest.TestCase):
             "bogon": False,
             "sec": {"vpn": False, "proxy": False, "tor": False, "hosting": False},
         }
-        res = assess_ip(info)
+        evidence = build_reputation(info, dnsbl=_dnsbl_summary(5))
+        env = {"tz_match": True}
+        res = assess_ip(info, env, evidence, CLEAR_AI)
         self.assertEqual(res["level"], STATUS_CLEAN)
-        self.assertEqual(res["headline"], "出口纯净 · 家庭/ISP")
+        self.assertEqual(res["headline"], "极度纯净 · 家宽住宅")
+        self.assertEqual(res["score"], 0)
         self.assertEqual(res["risk_flags"], [])
         self.assertEqual(res["warn_flags"], [])
+        self.assertEqual(res, compute_risk_score(info, env, evidence, CLEAR_AI))
 
     def test_assess_warn_hosting_only(self):
         info = {
@@ -38,8 +47,37 @@ class StatusTests(unittest.TestCase):
         }
         res = assess_ip(info)
         self.assertEqual(res["level"], STATUS_WARN)
-        self.assertEqual(res["headline"], "注意 · 托管")
-        self.assertEqual(res["warn_flags"], ["托管"])
+        self.assertEqual(res["headline"], "注意 · 机房托管")
+        self.assertEqual(res["warn_flags"], ["机房托管"])
+        self.assertEqual(res["score"], 30)
+
+    def test_aws_false_negative_is_yellow_at_30_points_on_main_card_and_report(self):
+        info = {"ip": "52.198.73.11", "asn": 16509, "org": "Amazon.com, Inc.", "cc": "JP",
+                "conn_type": None, "sec": {"hosting": False}}
+        local = assess_ip(info)
+        verified = compute_risk_score(info, {"tz_match": True},
+                                      build_reputation(info, dnsbl=_dnsbl_summary(5)), CLEAR_AI)
+        self.assertEqual(local, verified)
+        self.assertEqual((local["score"], local["level"]), (30, STATUS_WARN))
+        self.assertEqual(local["headline"], "注意 · 机房托管")
+        self.assertIn("云机房 IDC (+30)", local["reasons"])
+
+    def test_zero_score_is_provisional_without_dnsbl_environment_or_ai(self):
+        info = {"ip": "8.8.8.8", "conn_type": "isp"}
+        proof = build_reputation(info, dnsbl=_dnsbl_summary(5))
+        for env, rep, probes in (({}, proof, CLEAR_AI), ({"tz_match": True}, None, CLEAR_AI),
+                                 ({"tz_match": True}, proof, CLEAR_AI[:2])):
+            with self.subTest(env=env, probes=probes):
+                result = assess_ip(info, env, rep, probes)
+                self.assertEqual((result["score"], result["level"], result["label"]),
+                                 (0, STATUS_WARN, "待验证"))
+
+    def test_unknown_line_and_minor_business_environment_graded_differently(self):
+        unknown = assess_ip({"ip": "8.8.8.8"})
+        self.assertEqual((unknown["score"], unknown["level"]), (15, STATUS_WARN))
+        business = assess_ip({"ip": "8.8.8.8", "conn_type": "business"}, {"tz_match": False})
+        self.assertEqual((business["score"], business["level"], business["label"]),
+                         (20, STATUS_CLEAN, "较纯净"))
 
     def test_assess_risk_overrides_warn(self):
         info = {
@@ -51,7 +89,7 @@ class StatusTests(unittest.TestCase):
         res = assess_ip(info)
         self.assertEqual(res["level"], STATUS_RISK)
         self.assertEqual(res["risk_flags"], ["VPN", "代理", "威胁"])
-        self.assertEqual(res["warn_flags"], ["托管"])
+        self.assertEqual(res["warn_flags"], ["机房托管"])
         self.assertIn("VPN", res["headline"])
         self.assertIn("代理", res["headline"])
 
@@ -65,7 +103,7 @@ class StatusTests(unittest.TestCase):
 
     def test_bar_summary_and_tray_tooltip(self):
         info = {"ip": "198.51.100.7", "cc": "SG", "city": "Singapore",
-                "sec": {"vpn": True, "proxy": False}}
+                "sec": {"vpn": True, "proxy": True}}
         assessment = assess_ip(info)
         summary = format_bar_summary(info, assessment)
         self.assertIn("SG", summary)
@@ -83,7 +121,7 @@ class StatusTests(unittest.TestCase):
         self.assertIsNone(detect_egress_change(prev, same_info, assess_ip(same_info)))
         self.assertIsNone(detect_egress_change(None, same_info, assess_ip(same_info)))
 
-        new_info = {"ip": "198.51.100.9", "cc": "DE", "sec": {"vpn": True}}
+        new_info = {"ip": "198.51.100.9", "cc": "DE", "sec": {"vpn": True, "proxy": True}}
         change = detect_egress_change(prev, new_info, assess_ip(new_info))
         self.assertIsNotNone(change)
         self.assertTrue(change["changed_ip"])

@@ -11,7 +11,8 @@ from ..config import (KEY_DECRYPT_FAILED, add_history, alert_on_risk_enabled,
 from ..env_check import PROBE_SERVICES, check_environment, compute_risk_score, run_full_diagnostics
 from ..export import bulk_rows_to_csv
 from ..formatting import clip
-from ..status import CONN_LABEL, STATUS_CLEAN, STATUS_RISK, STATUS_WARN
+from ..reputation import SIGNALS, SOURCES, build_reputation
+from ..status import STATUS_CLEAN, STATUS_RISK, STATUS_WARN
 from ..validate import extract_ips, parse_bulk_input
 from ..win_hotkey import SUPPORTED as HOTKEY_SUPPORTED
 from ..win_tray import SUPPORTED as TRAY_SUPPORTED
@@ -70,7 +71,9 @@ class Dialogs:
 
     def open_diagnostics(self):
         """环境体检：0–100 风险评分、扣分明细、环境/泄漏检测与 AI 服务连通测速。"""
-        win = self._make_dialog("环境体检", None, (16, 20))
+        left, top, right, bottom = screen_bounds(self.root)
+        width, height = min(620, right - left - 16), min(650, bottom - top - 20)
+        win = self._make_dialog("环境体检", (width, height), (16, 20))
         if win is None:
             return
         p = self.palette
@@ -81,6 +84,7 @@ class Dialogs:
         egress_info = None
         env = {}
         risk = None
+        reputation = None
         probe_results = []
 
         # 顶部风险评分头 + 进度条
@@ -96,13 +100,32 @@ class Dialogs:
         bar_bg.pack(fill="x", padx=16, pady=(0, 8))
         bar_bg.pack_propagate(False)
         bar_fill = tk.Frame(bar_bg, height=6)
+        source_label = tk.Label(win, bg=p["bg"], fg=p["muted"], font=self.f_ui_s, anchor="w")
+        source_label.pack(fill="x", padx=16, pady=(0, 4))
 
-        # 1. 本机环境与泄漏体检卡片
-        env_card = tk.Frame(win, bg=p["card"], highlightthickness=1,
-                            highlightbackground=p["line"])
-        env_card.pack(fill="x", padx=16, pady=(0, 8))
-        env_body = tk.Frame(env_card, bg=p["card"])
-        env_body.pack(fill="x", padx=12, pady=8)
+        scroll_area = tk.Frame(win, bg=p["bg"])
+        scroll_area.pack(fill="both", expand=True, padx=16)
+        canvas = tk.Canvas(scroll_area, bg=p["bg"], highlightthickness=0)
+        scrollbar = tk.Scrollbar(scroll_area, orient="vertical", command=canvas.yview)
+        scrollbar.pack(side="right", fill="y")
+        canvas.pack(side="left", fill="both", expand=True)
+        canvas.configure(yscrollcommand=scrollbar.set)
+        content = tk.Frame(canvas, bg=p["bg"])
+        body_window = canvas.create_window(0, 0, window=content, anchor="nw")
+        content.bind("<Configure>", lambda _: canvas.configure(scrollregion=canvas.bbox("all")))
+        canvas.bind("<Configure>", lambda event: canvas.itemconfigure(body_window, width=event.width))
+        win.bind("<MouseWheel>", lambda event: canvas.yview_scroll(-event.delta // 120, "units"))
+        win.bind("<Button-4>", lambda _: canvas.yview_scroll(-1, "units"))
+        win.bind("<Button-5>", lambda _: canvas.yview_scroll(1, "units"))
+
+        def section(title):
+            card = tk.Frame(content, bg=p["card"], highlightthickness=1, highlightbackground=p["line"])
+            card.pack(fill="x", pady=(0, 8))
+            body = tk.Frame(card, bg=p["card"])
+            body.pack(fill="x", padx=12, pady=8)
+            tk.Label(body, text=title, bg=p["card"], fg=p["fg"], font=self.f_ui_b,
+                     anchor="w").pack(fill="x", pady=(0, 4))
+            return body
 
         def status_color(st):
             if st == STATUS_CLEAN or st is True:
@@ -113,34 +136,86 @@ class Dialogs:
                 return p["red"]
             return p["muted"]
 
-        def env_row(label):
-            r = tk.Frame(env_body, bg=p["card"])
+        def env_row(parent, label):
+            r = tk.Frame(parent, bg=p["card"])
             r.pack(fill="x", pady=2)
             tk.Label(r, text=label, bg=p["card"], fg=p["dim"], font=self.f_ui_s,
-                     width=8, anchor="w").pack(side="left")
+                     width=12, anchor="nw").pack(side="left", fill="y")
             value = tk.Label(r, bg=p["card"], font=self.f_ui_s,
-                             anchor="w", justify="left", wraplength=320)
+                             anchor="w", justify="left", wraplength=max(100, width - 194))
             value.pack(side="left", fill="x", expand=True)
             return value
 
-        egress_label = env_row("当前出口")
-        native_label = env_row("原生判定")
-        tz_label = env_row("时区比对")
-        locale_label = env_row("系统语言")
-        dual_label = env_row("双栈泄漏")
-        dns_label = env_row("DNS 出口")
-        reasons_label = env_row("扣分项")
+        profile = section("IP 画像与信誉")
+        egress_label = env_row(profile, "当前出口")
+        ptr_label = env_row(profile, "PTR 反向解析")
+        native_label = env_row(profile, "原生判定")
+        signals_label = env_row(profile, "多源风险信号")
+        dnsbl_label = env_row(profile, "DNSBL 黑名单")
+        environment = section("环境与泄漏")
+        tz_label = env_row(environment, "时区比对")
+        locale_label = env_row(environment, "系统语言")
+        dual_label = env_row(environment, "双栈泄漏")
+        dns_label = env_row(environment, "DNS 出口")
+        reasons_label = env_row(section("五维扣分明细"), "维度与得分")
+
+        def profile_details():
+            address = egress_info or {}
+            parts = [address.get("cc") or reputation["cc"] or "?", reputation["line_label"]]
+            if reputation["provider"]:
+                parts.append(reputation["provider"])
+            ip_line = "%s (%s)" % (address.get("ip") or "—", " · ".join(parts))
+            names = {"datacenter": "机房特征", "residential": "住宅/移动特征",
+                     "unknown": "特征未知", "none": "无可用 PTR"}
+            ptr = reputation["ptr"]
+            ptr_type = names[reputation["ptr_type"]]
+            ptr_text = "%s · %s" % (ptr, ptr_type) if ptr else ptr_type
+            flags = []
+            for flag, label in SIGNALS.items():
+                data = reputation["signals"][flag]
+                if data["reported"]:
+                    flags.append("%s (%d/%d)" % (label, data["hits"], data["reported"]))
+                elif flag in ("hosting", "vpn", "proxy", "tor"):
+                    flags.append("%s 未知" % label)
+            if reputation["is_datacenter"] and not reputation["signals"]["hosting"]["hits"]:
+                flags.append("本地 PTR 命中机房特征")
+            abuse = reputation["abuser_score"]
+            abuse_text = "滥用分 " + abuse["label"] if abuse else "滥用分 未提供"
+            if abuse and abuse["value"]:
+                abuse_text += " (" + abuse["value"] + ")"
+            return ip_line, ptr_text, " · ".join([*flags, abuse_text])
+
+        def dimension_lines():
+            if not risk:
+                return ["待获取本机出口"]
+            lines = []
+            for dim in risk["dimensions"].values():
+                prefix = "%s %d/%d" % (dim["label"], dim["score"], dim["cap"])
+                items = ["%s (+%d%s)" % (
+                    item["label"], item["points"],
+                    "，计 +%d" % item["applied"] if item["applied"] != item["points"] else ""
+                ) for item in dim["items"]]
+                lines.append(prefix + (" · " + "；".join(items) if items else ""))
+            if sum(dim["score"] for dim in risk["dimensions"].values()) > 100:
+                lines.append("综合分按 100 分封顶")
+            return lines
 
         def refresh_environment():
+            sources_text = "多源验证：%d/%d 源" % (reputation["sources_ok"], reputation["sources_total"])
+            if reputation["sources"]:
+                sources_text += " · " + " / ".join(reputation["sources"])
+            source_label.configure(text=sources_text)
             if egress_info:
-                ctype = CONN_LABEL.get(egress_info.get("conn_type")) or "未知类型"
-                ip_line = "%s (%s · %s)" % (
-                    egress_info.get("ip") or "—", egress_info.get("cc") or "?", ctype
-                )
+                ip_line, ptr_text, signals_text = profile_details()
                 egress_label.configure(text=ip_line, fg=p["fg"])
+                ptr_label.configure(text=ptr_text, fg=p["muted"])
+                signals_label.configure(text=signals_text, fg=p["fg"])
             else:
                 egress_label.configure(text="请先在主窗口点「本机」检测出口", fg=p["muted"])
-
+                ptr_label.configure(text="待获取出口", fg=p["muted"])
+                signals_label.configure(text="待获取出口", fg=p["muted"])
+            dnsbl = reputation["dnsbl"]
+            dnsbl_label.configure(text=dnsbl["detail"], fg=p["warn_fg"] if dnsbl["hits"] else p["muted"])
             native_label.configure(text=env["native_detail"], fg=status_color(env["native_status"]))
             tz_label.configure(text=env["tz_detail"], fg=status_color(env["tz_match"]))
             locale_label.configure(text=env["locale_detail"],
@@ -150,21 +225,19 @@ class Dialogs:
             if risk is None:
                 score_label.configure(text="尚未检测本机出口", fg=p["dim"])
                 bar_fill.place_forget()
-                reasons_label.configure(text="待获取本机出口", fg=p["muted"])
             else:
                 color = status_color(risk["level"])
                 score_label.configure(text="风险分 %d/100 · %s" % (risk["score"], risk["label"]), fg=color)
                 ratio = max(0.03, min(1.0, risk["score"] / 100.0))
                 bar_fill.configure(bg=color)
                 bar_fill.place(relx=0, rely=0, relwidth=ratio, relheight=1)
-                reasons = risk["reasons"]
-                reasons_label.configure(text="；".join(reasons) or "无扣分项",
-                                        fg=p["warn_fg"] if reasons else p["muted"])
+            reasons_label.configure(text="\n".join(dimension_lines()),
+                                    fg=p["warn_fg"] if risk and risk["reasons"] else p["muted"])
 
         # 2. AI & 常用服务连通性测速卡片
-        probe_card = tk.Frame(win, bg=p["card"], highlightthickness=1,
+        probe_card = tk.Frame(content, bg=p["card"], highlightthickness=1,
                               highlightbackground=p["line"])
-        probe_card.pack(fill="both", expand=True, padx=16)
+        probe_card.pack(fill="x", pady=(0, 4))
         probe_head = tk.Frame(probe_card, bg=p["card"])
         probe_head.pack(fill="x", padx=12, pady=(8, 4))
         tk.Label(probe_head, text="AI 与常用服务连通性", bg=p["card"], fg=p["fg"],
@@ -196,20 +269,39 @@ class Dialogs:
             else:
                 lines.append("综合风险分：未获取本机出口")
             if egress_info:
-                lines.append("当前出口：%s (%s)" % (egress_info.get("ip") or "—", egress_info.get("cc") or "?"))
+                ip_line, ptr_text, signals_text = profile_details()
+                lines.extend(("当前出口：" + ip_line, "PTR 反向解析：" + ptr_text,
+                              "多源风险信号（命中/有字段的源）：" + signals_text))
+                hosting_inferred = reputation["signals"]["hosting"]["inferred"]
+                if hosting_inferred:
+                    lines.append("ASN／组织／PTR 机房佐证：" + " / ".join(hosting_inferred))
+                for flag, label in SIGNALS.items():
+                    matched = reputation["signals"][flag]["sources"]
+                    if matched:
+                        lines.append("  %s命中源：%s" % (label, " / ".join(matched)))
             else:
                 lines.append("当前出口：未检测")
+            lines.append("多源验证：%d/%d 源 · %s" % (
+                reputation["sources_ok"], reputation["sources_total"], " / ".join(reputation["sources"]) or "无"))
+            pending = [name for name in SOURCES if name not in reputation["sources"]]
+            if pending:
+                lines.append("未取得数据的源：" + " / ".join(pending))
+            dnsbl = reputation["dnsbl"]
+            lines.append("DNSBL：%s" % dnsbl["detail"])
+            lines.extend("  %s：%s" % (name, "、".join(codes)) for name, codes in dnsbl["answers"].items())
+            lines.extend("  " + item for item in dnsbl["skipped"])
             lines.append("时区比对：%s" % env["tz_detail"])
             lines.append("系统语言：%s" % env["locale_detail"])
             lines.append("原生判定：%s" % env["native_detail"])
             lines.append("双栈泄漏：%s" % env["dual_stack_detail"])
             lines.append("DNS 出口：%s" % env["dns_leak_detail"])
+            lines.extend(["", "五维扣分明细", *dimension_lines(), "", "AI 与常用服务实测"])
             for item in probe_results:
                 lines.append("%s：%s" % (item["name"], item["summary"]))
             self._clipboard("\n".join(lines))
 
-        def run_checks():
-            nonlocal egress_info, env, risk
+        def run_checks(use_cache=False):
+            nonlocal egress_info, env, risk, reputation
             egress_info = (self._egress or {}).get("info")
             if (egress_info is None and self.last_result and self.last_result.get("kind") == "ip"
                     and self.last_result.get("self_check")):
@@ -217,7 +309,9 @@ class Dialogs:
             ip_info = egress_info
             api_key = self.cfg.get("api_key") or None
             env = check_environment(ip_info)
-            risk = compute_risk_score(ip_info, env) if ip_info else None
+            reputation = (ip_info or {}).get("reputation") or build_reputation(ip_info)
+            completed = (ip_info or {}).get("diagnostics") or {}
+            risk = (completed.get("risk") or compute_risk_score(ip_info, env, reputation)) if ip_info else None
             refresh_environment()
             probe_results.clear()
             copy_btn.configure(state="disabled")
@@ -228,7 +322,11 @@ class Dialogs:
                 val.configure(text="检测中…", fg=p["muted"])
 
             def done(result, error):
-                nonlocal env, risk
+                nonlocal env, risk, reputation
+                current = (self._egress or {}).get("info")
+                if current is not None and current is not ip_info:
+                    run_checks(use_cache=True)
+                    return
                 copy_btn.configure(state="normal")
                 retest_btn.configure(state="normal", text="重新体检")
                 if error is not None:
@@ -240,8 +338,11 @@ class Dialogs:
                     ]
                 else:
                     env = result["env"]
+                    reputation = result["reputation"]
                     risk = result["risk"] if ip_info else None
                     probe_results[:] = result["probes"]
+                    if ip_info:
+                        self._refresh_ip_assessment(ip_info, reputation, result)
                     ok_cnt = sum(1 for item in probe_results if item["status"] == STATUS_CLEAN)
                     probe_status.configure(text="%d / %d 可用" % (ok_cnt, len(probe_results)),
                                            fg=p["green_fg"] if ok_cnt == len(probe_results) else p["warn_fg"])
@@ -252,7 +353,7 @@ class Dialogs:
                     dot.configure(fg=c)
                     val.configure(text=item["summary"], fg=c)
 
-            run_background(self.root, win, lambda: run_full_diagnostics(ip_info, api_key), done)
+            run_background(self.root, win, lambda: run_full_diagnostics(ip_info, api_key, use_cache=use_cache), done)
 
         copy_btn = button(foot, "复制报告", copy_report, bg=p["card2"], fg=p["muted"],
                           font=self.f_ui_s, padx=10, pady=4)
@@ -260,7 +361,7 @@ class Dialogs:
         retest_btn = button(foot, "重新体检", run_checks, bg=p["accent"], fg=p["accent_fg"],
                             font=self.f_ui_b, padx=12, pady=4)
         retest_btn.pack(side="right")
-        run_checks()
+        run_checks(use_cache=True)
 
     def open_bulk(self):
         win = self._make_dialog("批量查询", (600, 500), (-60, 20))

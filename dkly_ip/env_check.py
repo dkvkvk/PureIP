@@ -14,14 +14,15 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from concurrent.futures import ThreadPoolExecutor, wait
 from datetime import datetime
 from functools import lru_cache, partial
 from typing import Optional, Tuple
 
 from .api import ApiError, UA, _ssl_context, lookup_ip
+from .concurrency import parallel as _parallel
 from .formatting import format_tz_offset
-from .status import STATUS_CLEAN, STATUS_RISK, STATUS_WARN
+from .reputation import build_reputation, lookup_reputation
+from .status import STATUS_CLEAN, STATUS_RISK, STATUS_WARN, compute_risk_score
 
 
 PROBE_SERVICES = (
@@ -55,23 +56,6 @@ def _country_code(value):
         if len(value) == 2 and value.isascii() and value.isalpha() and value not in ("XX", "ZZ"):
             return value
     return None
-
-
-def _parallel(jobs, timeout):
-    """按提交顺序收集已完成的任务，超过总时限时返回已取得的结果。"""
-    if not jobs:
-        return []
-    pool = ThreadPoolExecutor(max_workers=min(6, len(jobs)))
-    futures = []
-    deadline = time.monotonic() + timeout
-    try:
-        futures = [pool.submit(job) for job in jobs]
-        done, _ = wait(futures, timeout=max(0, deadline - time.monotonic()))
-        return [future.result() if future in done else None for future in futures]
-    finally:
-        for future in futures:
-            future.cancel()
-        pool.shutdown(wait=False)
 
 
 def _remaining(deadline):
@@ -337,73 +321,6 @@ def check_environment(ip_info, *, local_offset=None, sys_locale=None) -> dict:
     }
 
 
-def compute_risk_score(ip_info, env=None) -> dict:
-    """计算 0–100 综合风险分（越低越纯净），返回分数、等级、中文说明与扣分明细。"""
-    if not isinstance(ip_info, dict):
-        return {"score": 100, "level": STATUS_RISK, "label": "检测异常", "reasons": ["未获取到 IP 数据"]}
-    if ip_info.get("bogon"):
-        return {"score": 50, "level": STATUS_WARN, "label": "保留地址", "reasons": ["私有或保留网段 (+50)"]}
-
-    score = 0
-    reasons = []
-    sec = ip_info.get("sec") or {}
-    if ip_info.get("conn_type") == "hosting" or sec.get("hosting"):
-        score += 20
-        reasons.append("机房托管线路 (+20)")
-    if sec.get("relay"):
-        score += 15
-        reasons.append("网络中继节点 (+15)")
-    if sec.get("vpn"):
-        score += 30
-        reasons.append("命中 VPN 特征 (+30)")
-    if sec.get("proxy"):
-        score += 35
-        reasons.append("命中代理特征 (+35)")
-    if sec.get("tor"):
-        score += 50
-        reasons.append("命中 Tor 出口 (+50)")
-    if sec.get("abuser"):
-        score += 30
-        reasons.append("存在滥用记录 (+30)")
-    if sec.get("threat") or sec.get("attacker"):
-        score += 40
-        reasons.append("命中威胁/攻击源 (+40)")
-
-    if isinstance(env, dict):
-        if env.get("tz_match") is False:
-            score += 10
-            reasons.append("系统与出口时区不一致 (+10)")
-        if env.get("locale_warn"):
-            score += 5
-            reasons.append("系统语言区域与出口不一致 (+5)")
-        if env.get("dual_stack_status") == STATUS_RISK:
-            score += 20
-            reasons.append("IPv4/IPv6 出口分流泄漏 (+20)")
-        if env.get("dns_leak_status") == STATUS_RISK:
-            score += 15
-            reasons.append("系统 DNS 配置提示潜在泄漏 (+15)")
-        if env.get("native_status") == STATUS_WARN:
-            score += 10
-            reasons.append("疑似广播/非原生 IP (+10)")
-
-    score = max(0, min(100, score))
-    leak_risk = isinstance(env, dict) and STATUS_RISK in (
-        env.get("dual_stack_status"), env.get("dns_leak_status")
-    )
-    if leak_risk and score <= 35:
-        level, label = STATUS_WARN, "轻微风险"
-    elif score <= 15:
-        level, label = STATUS_CLEAN, "极度纯净"
-    elif score <= 35:
-        level = STATUS_WARN if (sec.get("hosting") or sec.get("relay")) else STATUS_CLEAN
-        label = "较纯净" if level == STATUS_CLEAN else "机房注意"
-    elif score <= 55:
-        level, label = STATUS_WARN, "轻微风险"
-    else:
-        level, label = STATUS_RISK, "高风险"
-    return {"score": score, "level": level, "label": label, "reasons": reasons}
-
-
 REGION_PAGES = frozenset((
     "unsupported-country", "unsupported-region", "unsupported-country-region",
     "region-unavailable", "not-available-in-your-country", "app-unavailable-in-region",
@@ -414,10 +331,11 @@ REGION_MESSAGE = re.compile(
 )
 
 
-def _probe_result(name, url, status, summary, code=None, ms=None):
+def _probe_result(name, url, status, summary, code=None, ms=None, finding=None):
     if ms is not None:
         summary += " · %dms" % ms
-    return {"name": name, "url": url, "status": status, "code": code, "ms": ms, "summary": summary}
+    return {"name": name, "url": url, "status": status, "code": code, "ms": ms,
+            "summary": summary, "finding": finding}
 
 
 def _probe_response(url, response, start):
@@ -426,9 +344,9 @@ def _probe_response(url, response, start):
     final_url = getattr(response, "geturl", lambda: url)() or url
     ms = int((time.monotonic() - start) * 1000)
     if code == 451:
-        return STATUS_RISK, "地区不支持 (451)", code, ms
+        return STATUS_RISK, "地区不支持 (451)", code, ms, "region"
     if headers.get("CF-Mitigated", "").lower() == "challenge":
-        return STATUS_WARN, "人机盾/风控 (%d)" % code, code, ms
+        return STATUS_WARN, "人机盾/风控 (%d)" % code, code, ms, "challenge"
 
     try:
         body = response.read(4096).decode("utf-8", "replace").lower() if code != 204 else ""
@@ -440,7 +358,7 @@ def _probe_response(url, response, start):
     visible = " ".join(html.unescape(re.sub(r"<[^>]*>", " ", visible)).split())
     if ("just a moment" in visible and "/cdn-cgi/challenge-platform/" in body
             or "verify you are human" in visible):
-        return STATUS_WARN, "人机盾/风控 (%d)" % code, code, ms
+        return STATUS_WARN, "人机盾/风控 (%d)" % code, code, ms, "challenge"
 
     target = urllib.parse.urlsplit(url)
     final = urllib.parse.urlsplit(final_url)
@@ -451,48 +369,48 @@ def _probe_response(url, response, start):
                     final_host in (target_host, login_hosts.get(target_host)))
     path_parts = urllib.parse.unquote(final.path).lower().replace("_", "-").split("/")
     if same_service and any(part in REGION_PAGES for part in path_parts):
-        return STATUS_RISK, "地区不支持", code, ms
+        return STATUS_RISK, "地区不支持", code, ms, "region"
     json_region_error = (
         body.lstrip().startswith("{")
         and re.search(r'"code"\s*:\s*"unsupported_country(?:_region(?:_territory)?)?"', body)
     )
     if same_service and (REGION_MESSAGE.search(visible) or json_region_error):
-        return STATUS_RISK, "地区不支持", code, ms
+        return STATUS_RISK, "地区不支持", code, ms, "region"
     if code == 403:
-        return STATUS_WARN, "人机盾/风控 (403)", code, ms
+        return STATUS_WARN, "人机盾/风控 (403)", code, ms, "challenge"
     if 200 <= code < 300 and same_service:
         if target.path == "/generate_204" and code != 204:
-            return STATUS_WARN, "连通性响应异常 (%d)" % code, code, ms
-        return STATUS_CLEAN, "可用", code, ms
+            return STATUS_WARN, "连通性响应异常 (%d)" % code, code, ms, None
+        return STATUS_CLEAN, "可用", code, ms, None
     if 200 <= code < 400 and not same_service:
-        return STATUS_WARN, "跳转至其他站点 (%d)" % code, code, ms
+        return STATUS_WARN, "跳转至其他站点 (%d)" % code, code, ms, None
     status = STATUS_RISK if code >= 500 else STATUS_WARN
-    return status, "HTTP %d" % code, code, ms
+    return status, "HTTP %d" % code, code, ms, None
 
 
-def probe_service(name, url, timeout=6) -> dict:
+def probe_service(name, url, timeout=5) -> dict:
     """使用轻量 GET 判断服务入口可达性、访问限制和响应延迟。"""
     start = time.monotonic()
     try:
         request = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": "*/*"}, method="GET")
         try:
-            response = urllib.request.urlopen(request, timeout=min(timeout, DIAGNOSTICS_TIMEOUT),
+            response = urllib.request.urlopen(request, timeout=min(timeout, 5),
                                               context=_ssl_context())
         except urllib.error.HTTPError as exc:
             response = exc
         with response:
-            status, summary, code, ms = _probe_response(url, response, start)
+            status, summary, code, ms, finding = _probe_response(url, response, start)
     except NETWORK_ERRORS + (ValueError,) as exc:
         reason = exc.reason if isinstance(exc, urllib.error.URLError) else exc
         summary = "连接超时" if isinstance(reason, (TimeoutError, socket.timeout)) else "无法连接"
         return _probe_result(name, url, STATUS_RISK, summary)
-    return _probe_result(name, url, status, summary, code, ms)
+    return _probe_result(name, url, status, summary, code, ms, finding)
 
 
-def probe_all_services(services=PROBE_SERVICES, timeout=6) -> list:
+def probe_all_services(services=PROBE_SERVICES, timeout=5) -> list:
     """并发检测预设服务，在总时限内按原顺序返回结果。"""
     services = tuple(services)
-    timeout = min(timeout, DIAGNOSTICS_TIMEOUT)
+    timeout = min(timeout, 5)
     jobs = [partial(probe_service, name, url, timeout) for name, url in services]
     results = _parallel(jobs, timeout)
     return [
@@ -501,15 +419,16 @@ def probe_all_services(services=PROBE_SERVICES, timeout=6) -> list:
     ]
 
 
-def run_full_diagnostics(ip_info, api_key=None) -> dict:
+def run_full_diagnostics(ip_info, api_key=None, *, use_cache=True) -> dict:
     """并发执行深度检测并汇总本机环境、风险分和服务结果。"""
     env = check_environment(ip_info)
     cc = ip_info.get("cc") if isinstance(ip_info, dict) else None
-    native, dual_stack, dns_leak, probes = _parallel([
+    native, dual_stack, dns_leak, probes, reputation = _parallel([
         partial(check_native_ip, ip_info),
         partial(check_dual_stack, api_key),
         partial(check_dns_leak, cc),
         partial(probe_all_services, timeout=5),
+        partial(lookup_reputation, ip_info, use_cache=use_cache),
     ], DIAGNOSTICS_TIMEOUT)
     for field, result, fallback in (
         ("native", native, NATIVE_UNKNOWN),
@@ -519,4 +438,6 @@ def run_full_diagnostics(ip_info, api_key=None) -> dict:
         env[field + "_status"], env[field + "_detail"] = result or fallback
     if probes is None:
         probes = [_probe_result(name, url, STATUS_RISK, "连接超时") for name, url in PROBE_SERVICES]
-    return {"env": env, "risk": compute_risk_score(ip_info, env), "probes": probes}
+    reputation = reputation or build_reputation(ip_info)
+    return {"env": env, "risk": compute_risk_score(ip_info, env, reputation, probes),
+            "probes": probes, "reputation": reputation}

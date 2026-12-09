@@ -2,6 +2,8 @@
 
 from typing import Optional
 
+from .reputation import build_reputation
+
 
 STATUS_IDLE = "idle"
 STATUS_BUSY = "busy"
@@ -24,57 +26,154 @@ RISK_FLAGS = (
     ("threat", "威胁"),
     ("abuser", "滥用"),
     ("attacker", "攻击源"),
+    ("crawler", "爬虫"),
 )
 
-WARN_FLAGS = (
-    ("hosting", "托管"),
-    ("relay", "中继"),
+DIMENSIONS = (
+    ("line", "线路属性", 35),
+    ("anonymity", "匿名与代理", 45),
+    ("reputation", "信誉与黑名单", 45),
+    ("environment", "原生与环境一致", 25),
+    ("ai", "AI 平台实测风控", 20),
 )
+AI_SERVICES = frozenset(("Claude", "ChatGPT", "Gemini"))
 
 
-def assess_ip(info) -> dict:
-    """按方案 B 评估 IP 状态：高危红感叹号、仅托管/中继黄注意、其余绿纯净。"""
+def _dimension(label, cap, signals):
+    items = []
+    score = 0
+    for name, points in signals:
+        applied = min(points, cap - score)
+        items.append({"label": name, "points": points, "applied": applied})
+        score += applied
+    return {"label": label, "score": score, "cap": cap, "items": items}
+
+
+def _reason(item):
+    if item["points"] == item["applied"]:
+        return "%s (+%d)" % (item["label"], item["points"])
+    return "%s (+%d，按维度上限计 +%d)" % (item["label"], item["points"], item["applied"])
+
+
+def compute_risk_score(info, env=None, reputation=None, probes=()) -> dict:
+    """使用统一的五维分数、证据级别和等级评估一个 IP。"""
+    dimensions = {key: _dimension(label, cap, ()) for key, label, cap in DIMENSIONS}
     if not isinstance(info, dict):
-        return {
-            "level": STATUS_RISK,
-            "headline": "检测异常",
-            "risk_flags": [],
-            "warn_flags": [],
-        }
+        return {"score": 100, "level": STATUS_RISK, "label": "检测异常", "headline": "检测异常",
+                "reasons": ["未获取到 IP 数据"], "dimensions": dimensions,
+                "risk_flags": [], "warn_flags": []}
     if info.get("bogon"):
-        return {
-            "level": STATUS_WARN,
-            "headline": "私有 / 保留地址",
-            "risk_flags": [],
-            "warn_flags": ["保留地址"],
-        }
+        return {"score": 50, "level": STATUS_WARN, "label": "保留地址", "headline": "私有 / 保留地址",
+                "reasons": ["私有或保留网段（特殊分类，50 分）"], "dimensions": dimensions,
+                "risk_flags": [], "warn_flags": ["保留地址"]}
 
-    sec = info.get("sec") or {}
-    risk_flags = [label for key, label in RISK_FLAGS if sec.get(key)]
-    warn_flags = [label for key, label in WARN_FLAGS if sec.get(key)]
-    conn_label = CONN_LABEL.get(info.get("conn_type") or "")
+    rep = reputation or build_reputation(info)
+    env = env or {}
+    line = rep["line_type"]
+    points = {"datacenter": 30, "unknown": 15, "business": 10, "institution": 10,
+              "residential": 0, "mobile": 0}[line]
+    line_signals = [(rep["line_label"], points)] if points else []
+    hits = {key: item["hits"] for key, item in rep["signals"].items()}
+    anonymity = []
+    if hits["tor"]:
+        anonymity.append(("命中 Tor", 50))
+    if hits["proxy"]:
+        anonymity.append(("命中代理（%d 源）" % hits["proxy"], 35 if hits["proxy"] > 1 else 30))
+    if hits["vpn"]:
+        anonymity.append(("命中 VPN（%d 源）" % hits["vpn"], 30 if hits["vpn"] > 1 else 25))
+    if hits["relay"]:
+        anonymity.append(("网络中继节点", 15))
 
-    if risk_flags:
-        return {
-            "level": STATUS_RISK,
-            "headline": "存在风险 · " + " / ".join(risk_flags),
-            "risk_flags": risk_flags,
-            "warn_flags": warn_flags,
-        }
-    if warn_flags:
-        return {
-            "level": STATUS_WARN,
-            "headline": "注意 · " + " / ".join(warn_flags),
-            "risk_flags": [],
-            "warn_flags": warn_flags,
-        }
-    headline = "出口纯净 · " + conn_label if conn_label else "出口纯净"
-    return {
-        "level": STATUS_CLEAN,
-        "headline": headline,
-        "risk_flags": [],
-        "warn_flags": [],
-    }
+    dnsbl = rep["dnsbl"]
+    lists = dnsbl["hits"]
+    reputation_signals = []
+    if lists:
+        reputation_signals.append(("DNSBL 命中 %d 个（%s）" % (len(lists), "、".join(lists)),
+                                   20 * min(len(lists), 2)))
+    for key, label, points in (
+        ("threat", "命中威胁", 40), ("attacker", "命中攻击源", 40),
+        ("abuser", "存在滥用记录", 30), ("crawler", "命中爬虫特征", 25),
+    ):
+        if hits[key]:
+            reputation_signals.append((label, points))
+    abuse = rep["abuser_score"]
+    if abuse and abuse["rank"] >= 2:
+        reputation_signals.append(("ipapi.is 网段滥用分 %s" % abuse["label"], 25 if abuse["rank"] >= 3 else 15))
+
+    environment = [
+        (label, points) for matched, label, points in (
+            (env.get("dual_stack_status") == STATUS_RISK, "IPv4/IPv6 出口分流泄漏", 20),
+            (env.get("dns_leak_status") == STATUS_RISK, "系统 DNS 配置提示潜在泄漏", 15),
+            (env.get("native_status") == STATUS_WARN, "疑似广播/非原生 IP", 10),
+            (env.get("tz_match") is False, "系统与出口时区不一致", 10),
+            (env.get("locale_warn"), "系统语言区域与出口不一致", 5),
+        ) if matched
+    ]
+
+    region = []
+    challenges = []
+    for probe in probes:
+        name = probe.get("name")
+        if name in AI_SERVICES:
+            if probe.get("finding") == "region":
+                region.append(name)
+            elif probe.get("finding") == "challenge" and probe.get("code") == 403:
+                challenges.append(name)
+    ai = [("AI 地区不支持（%s）" % "、".join(region), 15)] if region else []
+    if challenges:
+        ai.append(("AI 风控/人机盾（%s）" % "、".join(challenges), 5 * min(len(challenges), 2)))
+
+    for (key, label, cap), items in zip(DIMENSIONS, (line_signals, anonymity, reputation_signals, environment, ai)):
+        dimensions[key] = _dimension(label, cap, items)
+    raw_score = sum(dimension["score"] for dimension in dimensions.values())
+    score = min(100, raw_score)
+    reasons = [_reason(item) for dim in dimensions.values() for item in dim["items"]]
+    if raw_score > 100:
+        reasons.append("维度合计 %d 分，综合分按 100 分封顶" % raw_score)
+
+    risk_flags = [label for key, label in RISK_FLAGS if hits[key]]
+    if lists:
+        risk_flags.append("DNSBL")
+    if env.get("dual_stack_status") == STATUS_RISK:
+        risk_flags.append("双栈泄漏")
+    if env.get("dns_leak_status") == STATUS_RISK:
+        risk_flags.append("DNS 潜在泄漏")
+    warn_flags = ["机房托管"] if rep["is_datacenter"] else []
+    if hits["relay"]:
+        warn_flags.append("中继")
+    if line == "unknown":
+        warn_flags.append("未知线路")
+    if env.get("native_status") == STATUS_WARN:
+        warn_flags.append("疑似广播")
+    if ai:
+        warn_flags.append("AI 访问受限")
+    has_risk = bool(anonymity or reputation_signals or ai or risk_flags or warn_flags)
+    clean_ai = {probe.get("name") for probe in probes if probe.get("status") == STATUS_CLEAN}
+    verified_residential = (line in ("residential", "mobile") and dnsbl["checked"] > 0
+                            and env.get("tz_match") is True and not environment
+                            and not has_risk and AI_SERVICES <= clean_ai)
+    if score >= 56:
+        level, label = STATUS_RISK, "高风险"
+        headline = "存在风险 · " + " / ".join(risk_flags or warn_flags or [label])
+    elif score >= 31 or has_risk:
+        level, label = STATUS_WARN, "机房 / 注意"
+        headline = "注意 · " + " / ".join(warn_flags or risk_flags or [label])
+    elif score > 15:
+        level, label = STATUS_CLEAN, "较纯净"
+        headline = "较纯净 · " + rep["line_label"]
+    elif verified_residential:
+        level, label = STATUS_CLEAN, "极度纯净"
+        headline = "极度纯净 · " + rep["line_label"]
+    else:
+        level, label = STATUS_WARN, "待验证"
+        headline = "待验证 · " + rep["line_label"]
+    return {"score": score, "level": level, "label": label, "headline": headline, "reasons": reasons,
+            "dimensions": dimensions, "risk_flags": risk_flags, "warn_flags": warn_flags}
+
+
+def assess_ip(info, env=None, reputation=None, probes=()) -> dict:
+    """主窗口和托盘使用与深度体检相同的评分。"""
+    return compute_risk_score(info, env, reputation, probes)
 
 
 def format_bar_summary(info, assessment) -> str:
@@ -88,7 +187,8 @@ def format_bar_summary(info, assessment) -> str:
         tag = "/".join(assessment.get("risk_flags") or ["风险"])
         head = " · ".join(x for x in (cc, ip, tag) if x)
     elif level == STATUS_WARN:
-        tag = "/".join(assessment.get("warn_flags") or ["注意"])
+        tag = "/".join(assessment.get("warn_flags") or assessment.get("risk_flags")
+                       or [assessment.get("label") or "注意"])
         head = " · ".join(x for x in (cc, ip, tag) if x)
     else:
         head = " · ".join(x for x in (cc, ip, "纯净") if x)

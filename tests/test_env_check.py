@@ -10,7 +10,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, mock_open, patch
 from urllib.error import HTTPError, URLError
 
-from dkly_ip import api, env_check
+from dkly_ip import api, env_check, reputation
 from dkly_ip.status import STATUS_CLEAN, STATUS_RISK, STATUS_WARN
 from dkly_ip.ui import dialogs
 
@@ -35,7 +35,7 @@ class EnvCheckTests(unittest.TestCase):
     def setUp(self):
         env_check._rdap_network.cache_clear()
         self.addCleanup(env_check._rdap_network.cache_clear)
-        for target in ("urllib.request.urlopen", "socket.getaddrinfo", "socket.socket"):
+        for target in ("urllib.request.urlopen", "socket.getaddrinfo", "socket.gethostbyaddr", "socket.socket"):
             guard = patch(target, side_effect=AssertionError("Unexpected live network call: " + target))
             guard.start()
             self.addCleanup(guard.stop)
@@ -61,18 +61,21 @@ class EnvCheckTests(unittest.TestCase):
         self.assertIsNone(env_unknown["tz_match"])
 
     def test_compute_risk_score_levels(self):
+        residential = {"ip": "203.0.113.1", "conn_type": "isp", "sec": {}}
+        proof = reputation.build_reputation(residential, dnsbl=reputation._dnsbl_summary(5))
         clean = env_check.compute_risk_score(
-            {"ip": "203.0.113.1", "conn_type": "isp", "sec": {}},
-            {"tz_match": True, "locale_warn": False},
+            residential, {"tz_match": True, "locale_warn": False}, proof,
+            [{"name": name, "status": STATUS_CLEAN} for name in ("Claude", "ChatGPT", "Gemini")],
         )
         self.assertEqual(clean["score"], 0)
         self.assertEqual(clean["level"], STATUS_CLEAN)
+        self.assertEqual(clean["label"], "极度纯净")
 
         hosting = env_check.compute_risk_score(
             {"ip": "1.1.1.1", "conn_type": "hosting", "sec": {"hosting": True}},
             {"tz_match": False, "locale_warn": True},
         )
-        self.assertEqual(hosting["score"], 35)
+        self.assertEqual(hosting["score"], 45)
         self.assertEqual(hosting["level"], STATUS_WARN)
 
         risky = env_check.compute_risk_score(
@@ -274,7 +277,7 @@ class EnvCheckTests(unittest.TestCase):
         self.assertRegex(result["summary"], r"^可用 · \d+ms$")
         self.assertEqual(response.read_sizes, [4096])
         self.assertEqual(fetch.call_args.args[0].get_method(), "GET")
-        self.assertEqual(fetch.call_args.kwargs["timeout"], 6)
+        self.assertEqual(fetch.call_args.kwargs["timeout"], 5)
 
     def test_service_distinguishes_region_redirect_error_and_challenge(self):
         target = "https://chatgpt.com"
@@ -341,7 +344,8 @@ class EnvCheckTests(unittest.TestCase):
 
     def test_full_diagnostics_aggregates_offline_signals_and_rescores(self):
         v4, v6 = "8.8.8.8", "2001:4860::8888"
-        ip_info = {"ip": v4, "cc": "JP", "tz_offset": 9 * 3600, "sec": {"hosting": True}}
+        ip_info = {"ip": v4, "cc": "JP", "tz_offset": 9 * 3600, "sec": {"hosting": True},
+                   "hostname": "example.test"}
 
         def fetch(request, **kwargs):
             self.assertTrue(0 < kwargs["timeout"] <= 5)
@@ -351,15 +355,20 @@ class EnvCheckTests(unittest.TestCase):
             if url.startswith(api.HOST):
                 ip, cc = (v4, "JP") if v4 in url else (v6, "CN")
                 return FakeResponse(json.dumps({"ip": ip, "country_code": cc}).encode())
+            if url.startswith("https://api.ipapi.is/"):
+                return FakeResponse(b'{"ip":"8.8.8.8","is_vpn":true}')
+            if url.startswith("http://ip-api.com/"):
+                return FakeResponse(b'{"query":"8.8.8.8","status":"success","hosting":false}')
             return FakeResponse(status=204)
 
         with patch("urllib.request.urlopen", side_effect=fetch) as requests, \
+                patch.object(reputation, "check_dnsbl", return_value=reputation._dnsbl_summary(3)), \
                 patch.object(env_check, "_echo_ip", side_effect=lambda family, _: v4 if family == socket.AF_INET else v6), \
                 patch.object(env_check, "_configured_dns_servers", return_value=["223.5.5.5"]), \
                 patch.object(env_check, "local_tz_offset_seconds", return_value=8 * 3600), \
                 patch.object(env_check, "local_locale_code", return_value="zh-CN"):
-            result = env_check.run_full_diagnostics(ip_info)
-        self.assertEqual(requests.call_count, 8)
+            result = env_check.run_full_diagnostics(ip_info, use_cache=False)
+        self.assertEqual(requests.call_count, 10)
         self.assertEqual(result["env"]["native_status"], STATUS_WARN)
         self.assertEqual(result["env"]["dual_stack_status"], STATUS_RISK)
         self.assertEqual(result["env"]["dns_leak_status"], STATUS_RISK)
@@ -367,11 +376,13 @@ class EnvCheckTests(unittest.TestCase):
         self.assertTrue(result["env"]["locale_warn"])
         self.assertEqual(result["risk"]["score"], 80)
         self.assertEqual(result["risk"]["level"], STATUS_RISK)
-        self.assertEqual(len(result["risk"]["reasons"]), 6)
+        self.assertEqual(len(result["risk"]["reasons"]), 7)
+        self.assertEqual(result["risk"]["dimensions"]["environment"]["score"], 25)
+        self.assertEqual(result["reputation"]["sources_ok"], 3)
         self.assertEqual(len(result["probes"]), 5)
 
     def test_full_diagnostics_runs_categories_concurrently_and_keeps_unknowns(self):
-        barrier = Barrier(4, timeout=3)
+        barrier = Barrier(5, timeout=3)
 
         def complete(value):
             def worker(*_args, **_kwargs):
@@ -383,9 +394,11 @@ class EnvCheckTests(unittest.TestCase):
         with patch.object(env_check, "check_native_ip", side_effect=complete(env_check.NATIVE_UNKNOWN)), \
                 patch.object(env_check, "check_dual_stack", side_effect=complete(env_check.DUAL_STACK_UNKNOWN)), \
                 patch.object(env_check, "check_dns_leak", side_effect=complete(env_check.DNS_UNKNOWN)), \
-                patch.object(env_check, "probe_all_services", side_effect=complete([service])):
+                patch.object(env_check, "probe_all_services", side_effect=complete([service])), \
+                patch.object(env_check, "lookup_reputation",
+                             side_effect=complete(reputation.build_reputation({"ip": "8.8.8.8"}))):
             result = env_check.run_full_diagnostics({"ip": "8.8.8.8"}, api_key="test-key")
-        self.assertEqual(result["risk"]["score"], 0)
+        self.assertEqual(result["risk"]["score"], 15)
         self.assertIsNone(result["env"]["native_status"])
         self.assertEqual(result["env"]["dual_stack_detail"], env_check.DUAL_STACK_UNKNOWN[1])
         self.assertEqual(result["env"]["dns_leak_detail"], env_check.DNS_UNKNOWN[1])
@@ -393,11 +406,57 @@ class EnvCheckTests(unittest.TestCase):
 
     def test_low_score_with_leak_is_not_marked_clean(self):
         for field, score in (("dual_stack_status", 20), ("dns_leak_status", 15)):
-            result = env_check.compute_risk_score({"ip": "8.8.8.8"}, {field: STATUS_RISK})
+            result = env_check.compute_risk_score({"ip": "8.8.8.8", "conn_type": "isp"}, {field: STATUS_RISK})
             self.assertEqual((result["score"], result["level"]), (score, STATUS_WARN))
 
+    def test_score_counts_only_ai_region_and_403_findings(self):
+        probes = [
+            {"name": "Claude", "finding": "challenge", "code": 403},
+            {"name": "ChatGPT", "finding": "region", "code": 451},
+            {"name": "Gemini", "finding": "challenge", "code": 403},
+            {"name": "Google", "finding": "region", "code": 451},
+            {"name": "GitHub", "finding": "challenge", "code": 403},
+        ]
+        info = {"ip": "8.8.8.8", "conn_type": "isp"}
+        result = env_check.compute_risk_score(info, probes=probes)
+        ai = result["dimensions"]["ai"]
+        self.assertEqual(result["score"], 20)
+        self.assertEqual(ai["items"][1]["points"], 10)
+        self.assertEqual(ai["items"][1]["applied"], 5)
+        self.assertEqual(result["level"], STATUS_WARN)
+        ignored = [
+            {"name": "Claude", "status": STATUS_RISK, "code": None},
+            {"name": "Gemini", "finding": "challenge", "code": 503},
+        ]
+        self.assertEqual(env_check.compute_risk_score(info, probes=ignored)["dimensions"]["ai"]["score"], 0)
+
+    def test_dnsbl_and_very_high_abuse_score_use_reputation_cap(self):
+        info = {"ip": "8.8.8.8", "conn_type": "isp"}
+        external = {"ipapi.is": reputation._ipapi_source({
+            "company": {"type": "isp", "abuser_score": "0.38 (Very High)"}})}
+        listed = reputation._dnsbl_summary(5, ("Spamhaus", "SpamCop", "PSBL"))
+        proof = reputation.build_reputation(info, external, dnsbl=listed)
+        result = env_check.compute_risk_score(info, reputation=proof)
+        dim = result["dimensions"]["reputation"]
+        self.assertEqual(dim["score"], 45)
+        self.assertEqual([item["points"] for item in dim["items"]], [40, 25])
+        self.assertEqual([item["applied"] for item in dim["items"]], [40, 5])
+        self.assertIn("DNSBL", result["risk_flags"])
+        skipped = reputation._dnsbl_summary(skipped=["Spamhaus：127.255.255.254"])
+        no_hit = reputation.build_reputation(info, dnsbl=skipped)
+        self.assertEqual(env_check.compute_risk_score(info, reputation=no_hit)["score"], 0)
+
+    def test_multiple_sources_increase_anonymity_weight_and_tor_caps_at_45(self):
+        info = {"ip": "8.8.8.8", "conn_type": "isp", "sec": {"vpn": True, "proxy": True, "tor": True}}
+        data = reputation._ipapi_source({"is_vpn": True, "is_proxy": True})
+        proof = reputation.build_reputation(info, {"ipapi.is": data})
+        dim = env_check.compute_risk_score(info, reputation=proof)["dimensions"]["anonymity"]
+        self.assertEqual(dim["score"], 45)
+        self.assertEqual([item["points"] for item in dim["items"]], [50, 35, 30])
+        self.assertEqual([item["applied"] for item in dim["items"]], [45, 0, 0])
+
     def test_dialog_refreshes_and_copies_completed_diagnostics(self):
-        info = {"ip": "8.8.8.8", "cc": "JP"}
+        info = {"ip": "8.8.8.8", "cc": "JP", "conn_type": "isp"}
         app = MagicMock()
         app.palette = {key: key for key in
                        ("bg", "accent", "dim", "card", "card2", "line", "green_fg",
@@ -409,7 +468,8 @@ class EnvCheckTests(unittest.TestCase):
         env.update(native_detail="注册地未知", dual_stack_status=STATUS_RISK,
                    dual_stack_detail="检测到分流", dns_leak_detail="上游出口未知")
         risk = env_check.compute_risk_score(info, env)
-        result = {"env": env, "risk": risk, "probes": [
+        proof = reputation.build_reputation(info, dnsbl=reputation._dnsbl_summary(3))
+        result = {"env": env, "risk": risk, "reputation": proof, "probes": [
             {"name": "GitHub", "status": STATUS_CLEAN, "summary": "可用 · 10ms"}
         ]}
         widgets = []
@@ -426,6 +486,9 @@ class EnvCheckTests(unittest.TestCase):
 
         with patch.object(dialogs.tk, "Frame", side_effect=widget), \
                 patch.object(dialogs.tk, "Label", side_effect=widget), \
+                patch.object(dialogs.tk, "Canvas", side_effect=widget), \
+                patch.object(dialogs.tk, "Scrollbar", side_effect=widget), \
+                patch.object(dialogs, "screen_bounds", return_value=(0, 0, 1280, 720)), \
                 patch.object(dialogs, "button", side_effect=button), \
                 patch.object(dialogs, "run_background") as background, \
                 patch.object(dialogs, "run_full_diagnostics", return_value=result) as diagnostics:
@@ -436,15 +499,18 @@ class EnvCheckTests(unittest.TestCase):
             self.assertIs(root, app.root)
             self.assertIs(window, app._make_dialog.return_value)
             done(work(), None)
-            diagnostics.assert_called_once_with(info, "test-key")
+            diagnostics.assert_called_once_with(info, "test-key", use_cache=True)
+            app._refresh_ip_assessment.assert_called_once_with(info, proof, result)
         buttons["复制报告"].widget.configure.assert_called_with(state="normal")
         buttons["复制报告"].invoke()
         report = app._clipboard.call_args.args[0]
         for text in ("综合风险分：20/100", "扣分项：IPv4/IPv6", "原生判定：注册地未知",
-                     "双栈泄漏：检测到分流", "DNS 出口：上游出口未知", "GitHub：可用 · 10ms"):
+                     "双栈泄漏：检测到分流", "DNS 出口：上游出口未知", "GitHub：可用 · 10ms",
+                     "多源验证：1/3 源", "DNSBL：0/3", "线路属性 0/35", "信誉与黑名单 0/45",
+                     "匿名与代理 0/45", "原生与环境一致 20/25", "AI 平台实测风控 0/20"):
             self.assertIn(text, report)
         self.assertTrue(any(item.place.call_args and item.place.call_args.kwargs["relwidth"] == 0.2
                             for item in widgets))
         self.assertTrue(any(item.configure.call_args
-                            and item.configure.call_args.kwargs.get("text") == "风险分 20/100 · 轻微风险"
+                            and item.configure.call_args.kwargs.get("text") == "风险分 20/100 · 机房 / 注意"
                             for item in widgets))

@@ -5,14 +5,15 @@ from collections import deque
 from queue import Empty
 from tkinter import messagebox
 
-from ..api import ApiError, HOST, lookup_dns, lookup_ip
+from ..api import ApiError, HOST, lookup_dns
 from ..config import (KEY_DECRYPT_FAILED, add_history, alert_on_risk_enabled,
                       auto_check_self_enabled, auto_shrink_orb_enabled, close_to_tray_enabled,
                       global_hotkey_enabled, load_config, load_history, monitor_interval_seconds,
                       onboarding_done, save_config, save_history, theme_name)
-from ..env_check import check_environment, compute_risk_score
+from ..env_check import check_environment
 from ..formatting import copy_text, dns_lines, format_tz_offset, summarize
-from ..status import (CONN_LABEL, STATUS_BUSY, STATUS_CLEAN, STATUS_IDLE, STATUS_RISK,
+from ..reputation import build_reputation, lookup_assessment_ip, lookup_reputation
+from ..status import (STATUS_BUSY, STATUS_CLEAN, STATUS_IDLE, STATUS_RISK,
                       STATUS_WARN, assess_ip, detect_egress_change, format_bar_summary,
                       format_tray_tooltip)
 from ..validate import clipboard_candidate, is_ip, looks_like_host
@@ -716,12 +717,64 @@ class App(Dialogs):
                 self.orb_icon.set_level(STATUS_RISK)
                 self._tray.update(STATUS_RISK, "PureIP\n本机出口检测失败")
                 return
-            assessment = assess_ip(info)
-            self._apply_egress(info, assessment)
+            info = self._reuse_egress_info(info)
             if self.last_result is None or self._showing_self:
                 self._render({"kind": "ip", "query": "", "data": info, "self_check": True})
+            else:
+                self._apply_egress(info, self._ip_assessment(info, True))
+            self._enrich_ip(info)
 
-        run_background(self.root, self.root, lambda: lookup_ip("", key), done)
+        run_background(self.root, self.root, lambda: lookup_assessment_ip("", key), done)
+
+    def _reuse_egress_info(self, info):
+        previous = (self._egress or {}).get("info")
+        if previous and {k: v for k, v in previous.items() if k not in ("reputation", "diagnostics")} == info:
+            return previous
+        return info
+
+    @staticmethod
+    def _ip_assessment(info, is_self):
+        diagnostics = info.get("diagnostics")
+        if is_self and diagnostics:
+            return diagnostics["risk"]
+        env = check_environment(info) if is_self else None
+        return assess_ip(info, env, info.get("reputation"))
+
+    def _refresh_ip_assessment(self, info, reputation, diagnostics=None):
+        shown = self.last_result
+        shown_here = bool(shown and shown["kind"] == "ip" and shown["data"] is info)
+        current_egress = (self._egress or {}).get("info") is info
+        if not (shown_here or current_egress) or (info.get("diagnostics") and diagnostics is None):
+            return
+        info["reputation"] = reputation
+        if diagnostics is not None:
+            info["diagnostics"] = diagnostics
+        if shown_here:
+            for child in self.pills.winfo_children():
+                child.destroy()
+            self._render_ip(shown)
+        else:
+            self._apply_egress(info, self._ip_assessment(info, True))
+
+    def _enrich_ip(self, info, *, use_cache=True):
+        if info.get("bogon"):
+            return
+        previous = info.get("diagnostics")
+        if previous and "环境体检" in self._dialogs:
+            return
+
+        def done(reputation, error):
+            if error is not None or info.get("diagnostics") is not previous:
+                return
+            if previous:
+                if "环境体检" in self._dialogs:
+                    return
+                risk = assess_ip(info, previous["env"], reputation, previous["probes"])
+                self._refresh_ip_assessment(info, reputation, dict(previous, risk=risk, reputation=reputation))
+            else:
+                self._refresh_ip_assessment(info, reputation)
+
+        run_background(self.root, self.root, lambda: lookup_reputation(info, use_cache=use_cache), done)
 
     def _apply_egress(self, info, assessment):
         change = detect_egress_change(self._egress, info, assessment)
@@ -836,7 +889,7 @@ class App(Dialogs):
             if query and not is_ip(query) and looks_like_host(query):
                 data = lookup_dns(query, key, use_cache=True)
                 return {"kind": "dns", "query": query, "data": data, "self_check": False}
-            return {"kind": "ip", "query": query, "data": lookup_ip(query, key, use_cache=not is_self),
+            return {"kind": "ip", "query": query, "data": lookup_assessment_ip(query, key, use_cache=not is_self),
                     "self_check": is_self}
 
         def done(result, error):
@@ -844,7 +897,11 @@ class App(Dialogs):
                 code = error.code if isinstance(error, ApiError) else "UNKNOWN"
                 result = {"kind": "error", "query": query, "error": str(error), "code": code,
                           "self_check": is_self}
+            elif result["kind"] == "ip" and is_self:
+                result["data"] = self._reuse_egress_info(result["data"])
             self._render(result)
+            if result["kind"] == "ip":
+                self._enrich_ip(result["data"], use_cache=not is_self)
             self._run_next_launch_query()
 
         run_background(self.root, self.root, work, done)
@@ -904,7 +961,8 @@ class App(Dialogs):
     def _render_ip(self, result):
         p = self.palette
         info = result["data"]
-        assessment = assess_ip(info)
+        reputation = info.get("reputation") or build_reputation(info)
+        assessment = self._ip_assessment(info, result.get("self_check"))
         level = assessment["level"]
         color = self._level_color(level)
 
@@ -912,10 +970,8 @@ class App(Dialogs):
         self.status_strip.configure(bg=self._strip_color(level))
         self.card_badge.set_level(level)
         self.ip_label.configure(text=info.get("ip") or "—", fg=p["fg"])
-        env = check_environment(info) if result.get("self_check") else None
-        risk = compute_risk_score(info, env)
         self.verdict_label.configure(
-            text="%s · %d分" % (assessment["headline"], risk["score"]), fg=color
+            text="%s · %d分" % (assessment["headline"], assessment["score"]), fg=color
         )
 
         change = None
@@ -930,8 +986,8 @@ class App(Dialogs):
             head.append("本机出口")
         if info.get("type"):
             head.append(info["type"])
-        if info.get("hostname"):
-            head.append("PTR " + info["hostname"])
+        if reputation["ptr"]:
+            head.append("PTR " + reputation["ptr"])
         if info.get("source") == "keyless":
             head.append("免 key")
         self.sub_label.configure(text=" · ".join(head) or "")
@@ -944,7 +1000,7 @@ class App(Dialogs):
             self.set_status("bogon · 不消耗额度", p["muted"])
             return
 
-        geo = [x for x in (info.get("cc"), info.get("country"), info.get("region"),
+        geo = [x for x in (info.get("cc") or reputation["cc"], info.get("country"), info.get("region"),
                            info.get("city"), info.get("postal")) if x]
         self._set_info_row(self.geo_row, self.geo_label, " · ".join(geo) or "位置未知",
                            fg=p["fg"])
@@ -952,13 +1008,11 @@ class App(Dialogs):
         net = []
         if info.get("org"):
             net.append(info["org"])
-        if info.get("asn"):
-            net.append("AS%d" % info["asn"])
+        if reputation["asn"]:
+            net.append("AS%d" % reputation["asn"])
         if info.get("route"):
             net.append(info["route"])
-        ctype = CONN_LABEL.get(info.get("conn_type") or "")
-        if ctype:
-            net.append(ctype)
+        net.append(reputation["line_label"])
         self._set_info_row(self.net_row, self.net_label, " · ".join(net) or "网络未知",
                            fg=p["muted"])
 
@@ -973,26 +1027,27 @@ class App(Dialogs):
             tz.append("%.4f, %.4f" % (info["lat"], info["lon"]))
         self._set_info_row(self.tz_row, self.tz_label, " · ".join(tz), fg=p["muted"])
 
-        sec = info.get("sec") or {}
+        flags = {key: bool(signal["hits"]) if signal["reported"] else None
+                 for key, signal in reputation["signals"].items()}
         pairs = [
-            ("VPN", sec.get("vpn"), STATUS_RISK),
-            ("代理", sec.get("proxy"), STATUS_RISK),
-            ("Tor", sec.get("tor"), STATUS_RISK),
-            ("托管", sec.get("hosting"), STATUS_WARN),
+            ("VPN", flags["vpn"], STATUS_RISK),
+            ("代理", flags["proxy"], STATUS_RISK),
+            ("Tor", flags["tor"], STATUS_RISK),
+            ("托管", reputation["is_datacenter"] or flags["hosting"], STATUS_WARN),
         ]
-        if sec.get("relay"):
+        if flags["relay"]:
             pairs.append(("中继", True, STATUS_WARN))
-        if sec.get("threat"):
+        if flags["threat"]:
             pairs.append(("威胁", True, STATUS_RISK))
-        if sec.get("abuser"):
+        if flags["abuser"]:
             pairs.append(("滥用", True, STATUS_RISK))
-        if sec.get("attacker"):
+        if flags["attacker"]:
             pairs.append(("攻击源", True, STATUS_RISK))
         for name, value, severity in pairs:
             self._pill(name, value, severity)
 
         if change is None:
-            mode = "带 key" if info.get("source") == "keyed" else "免 key"
+            mode = {"keyed": "带 key", "public": "公开源兜底"}.get(info.get("source"), "免 key")
             self.set_status("%s · %s" % (assessment["headline"], mode), color)
 
     def _render_dns(self, result):

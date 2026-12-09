@@ -9,6 +9,9 @@ from pathlib import Path
 from unittest.mock import patch
 
 from dkly_ip import config, win_hotkey
+from dkly_ip.env_check import check_environment
+from dkly_ip.reputation import _dnsbl_summary, build_reputation
+from dkly_ip.status import STATUS_CLEAN, assess_ip
 from dkly_ip.ui.main_window import App
 
 
@@ -70,6 +73,7 @@ class WindowsDesktopTests(unittest.TestCase):
         restarted.quit()
         self.assertFalse((self.path.parent / "error.log").exists())
 
+    @patch.object(win_hotkey, "VIRTUAL_KEY", 0x87)  # F24, reserve the user's actual shortcut.
     def test_windows_hotkey_settings_apply_immediately_and_quit_releases_registration(self):
         config.save_config({"clipboard_hint": False})
         app = self.start_app()
@@ -115,9 +119,15 @@ class WindowsDesktopTests(unittest.TestCase):
             "sec": {"vpn": False, "proxy": False, "tor": False, "hosting": False},
         }
         app._render({"kind": "ip", "query": "", "data": clean_info, "self_check": True})
+        self.assertEqual(app.card_badge.level, "warn")
+        self.assertIn("待验证", app.verdict_label.cget("text"))
+        proof = build_reputation(clean_info, dnsbl=_dnsbl_summary(5))
+        ai = [{"name": name, "status": STATUS_CLEAN} for name in ("Claude", "ChatGPT", "Gemini")]
+        deep = assess_ip(clean_info, {"tz_match": True}, proof, ai)
+        app._refresh_ip_assessment(clean_info, proof, {"risk": deep})
         self.assertEqual(app.card_badge.level, "clean")
         self.assertEqual(app.bar_badge.level, "clean")
-        self.assertIn("出口纯净", app.verdict_label.cget("text"))
+        self.assertIn("极度纯净", app.verdict_label.cget("text"))
 
         app.collapse(True)
         app.root.update()
@@ -142,14 +152,16 @@ class WindowsDesktopTests(unittest.TestCase):
         self.find_widget(guide, tk.Button, "开始使用").invoke()
         self.assertTrue(config.load_config()["onboarding_done"])
 
-        warn_info = dict(clean_info, ip="1.1.1.1", cc="AU", conn_type="hosting",
-                         sec={"vpn": False, "proxy": False, "tor": False, "hosting": True})
+        warn_info = {"ip": "52.198.73.11", "cc": "JP", "asn": 16509, "org": "Amazon.com, Inc.",
+                     "sec": {"vpn": False, "proxy": False, "tor": False, "hosting": False}}
         app._render({"kind": "ip", "query": "", "data": warn_info, "self_check": True})
         self.assertEqual(app.card_badge.level, "warn")
         self.assertEqual(app.bar_badge.level, "warn")
+        self.assertIn("机房托管", app.verdict_label.cget("text"))
+        self.assertGreaterEqual(app._egress["assessment"]["score"], 30)
 
-        risk_info = dict(clean_info, ip="198.51.100.5", cc="US",
-                         sec={"vpn": True, "proxy": False, "tor": False, "hosting": True})
+        risk_info = dict(warn_info, ip="198.51.100.5", cc="US",
+                         sec={"vpn": True, "proxy": True, "tor": False, "hosting": True})
         app._render({"kind": "ip", "query": "", "data": risk_info, "self_check": True})
         self.assertEqual(app.card_badge.level, "risk")
         self.assertEqual(app.bar_badge.level, "risk")
@@ -165,3 +177,40 @@ class WindowsDesktopTests(unittest.TestCase):
         app.quit()
         self.assertIsNone(app._monitor_job)
         self.assertFalse((self.path.parent / "error.log").exists())
+
+    def test_diagnostics_scrolls_and_updates_main_badges_with_offline_results(self):
+        config.save_config({"global_hotkey": False, "auto_check_self": False, "onboarding_done": True})
+        app = self.start_app()
+        app.root.tk.call("tk", "scaling", 2.0)
+        info = {"ip": "52.198.73.11", "asn": 16509, "org": "Amazon.com, Inc.", "cc": "JP"}
+        app._render({"kind": "ip", "query": "", "data": info, "self_check": True})
+        self.assertEqual(app.orb_icon.level, "warn")
+        evidence = build_reputation(info, dnsbl=_dnsbl_summary(5, ("Spamhaus", "PSBL")))
+        env = check_environment(info, local_offset=0, sys_locale="en-US")
+        score = assess_ip(info, env, evidence)
+        completed = {"risk": score, "reputation": evidence, "env": env, "probes": []}
+        with patch("dkly_ip.ui.dialogs.screen_bounds", return_value=(0, 0, 520, 480)), \
+                patch("dkly_ip.ui.dialogs.run_full_diagnostics", return_value=completed):
+            app.open_diagnostics()
+            dialog = app._dialogs["环境体检"]
+            copy = self.find_widget(dialog, tk.Button, "复制报告")
+            deadline = time.monotonic() + 2
+            while str(copy.cget("state")) == "disabled" and time.monotonic() < deadline:
+                app.root.update()
+                time.sleep(0.02)
+            app.root.update()
+        self.assertEqual(str(copy.cget("state")), "normal")
+        self.assertTrue(copy.winfo_ismapped())
+        self.assertLessEqual(dialog.winfo_height(), 460)
+        canvas = self.find_widget(dialog, tk.Canvas)
+        self.assertLess(canvas.yview()[1], 1.0)
+        canvas.yview_moveto(1.0)
+        app.root.update()
+        self.assertTrue(copy.winfo_ismapped())
+        self.assertEqual(app.card_badge.level, "risk")
+        self.assertEqual(app.orb_icon.level, "risk")
+        self.assertEqual(app._egress["assessment"], score)
+        with patch.object(app, "_clipboard") as clipboard:
+            copy.invoke()
+        self.assertIn("DNSBL：命中 2/5", clipboard.call_args.args[0])
+        app.quit()
