@@ -14,9 +14,32 @@ from .validate import is_ip
 
 HOST = "https://ipinfo.dkly.net"
 API = HOST + "/api"
-UA = "dkly-ip-terminal/" + __version__
+UA = "PureIP/" + __version__
 TIMEOUT = 12
 BULK_LIMIT = 10
+CACHE_TTL = 600
+_CACHE = {}
+
+
+def clear_cache():
+    _CACHE.clear()
+
+
+def _cache_get(cache_key):
+    item = _CACHE.get(cache_key)
+    if item is None:
+        return None
+    expires_at, value = item
+    if time.monotonic() >= expires_at:
+        _CACHE.pop(cache_key, None)
+        return None
+    return value
+
+
+def _cache_set(cache_key, value):
+    if len(_CACHE) >= 200:
+        _CACHE.clear()
+    _CACHE[cache_key] = (time.monotonic() + CACHE_TTL, value)
 
 
 class ApiError(Exception):
@@ -115,27 +138,45 @@ def _request(method, url, body=None, key=None):
     return result
 
 
-def lookup_ip(query, api_key=None):
+def lookup_ip(query, api_key=None, *, use_cache=False):
     query = (query or "").strip()
     if query and not is_ip(query):
         raise ApiError("不是合法 IP：%s" % query, "INVALID_IP")
+    cache_key = ("ip", query, bool(api_key)) if (use_cache and query) else None
+    if cache_key is not None:
+        cached = _cache_get(cache_key)
+        if cached is not None:
+            return dict(cached)
     if api_key:
         url = API + "/" + ("?ip=" + urllib.parse.quote(query) if query else "")
         result = _request("GET", url, key=api_key)
         if not result.get("ip"):
             raise ApiError("服务器返回的数据缺少 IP", "BAD_RESPONSE")
-        return norm_keyed(result)
-    url = HOST + ("/" + urllib.parse.quote(query) if query else "") + "/json"
-    return norm_keyless(_request("GET", url))
+        normalized = norm_keyed(result)
+    else:
+        url = HOST + ("/" + urllib.parse.quote(query) if query else "") + "/json"
+        normalized = norm_keyless(_request("GET", url))
+    if cache_key is not None:
+        _cache_set(cache_key, normalized)
+    return normalized
 
 
-def lookup_dns(query, api_key=None):
+def lookup_dns(query, api_key=None, *, use_cache=False):
     query = (query or "").strip()
     if not query:
         raise ApiError("DNS 查询需要一个域名或 IP", "INVALID_QUERY")
+    cache_key = ("dns", query.lower(), bool(api_key)) if use_cache else None
+    if cache_key is not None:
+        cached = _cache_get(cache_key)
+        if cached is not None:
+            return cached
     if api_key:
-        return _request("GET", API + "/dns?q=" + urllib.parse.quote(query), key=api_key)
-    return _request("GET", HOST + "/dns/" + urllib.parse.quote(query) + ".json")
+        data = _request("GET", API + "/dns?q=" + urllib.parse.quote(query), key=api_key)
+    else:
+        data = _request("GET", HOST + "/dns/" + urllib.parse.quote(query) + ".json")
+    if cache_key is not None:
+        _cache_set(cache_key, data)
+    return data
 
 
 def lookup_bulk(queries, api_key=None):

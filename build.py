@@ -10,7 +10,7 @@ import sys
 from dkly_ip import __version__
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-NAME = "dkly-ip-terminal"
+NAME = "PureIP"
 
 
 def main():

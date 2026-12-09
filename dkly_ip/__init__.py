@@ -1,4 +1,5 @@
-"""dkly IP Terminal."""
+"""PureIP — 桌面 IP 纯净度监视悬浮球。"""
 
 
-__version__ = "1.5.6"
+__version__ = "2.0.0"
+APP_NAME = "PureIP"

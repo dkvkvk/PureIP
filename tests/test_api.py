@@ -149,3 +149,19 @@ class ApiTests(unittest.TestCase):
             info = api.lookup_ip("203.0.113.15")
         self.assertEqual(info["org"], "Example Network")
         self.assertEqual(self.urlopen.call_count, 3)
+
+    def test_lookup_cache_hits_for_explicit_query_and_skips_self_check(self):
+        api.clear_cache()
+        self.respond(fixture("keyless"))
+        first = api.lookup_ip("203.0.113.15", use_cache=True)
+        second = api.lookup_ip("203.0.113.15", use_cache=True)
+        self.assertEqual(first["org"], second["org"])
+        self.assertEqual(self.urlopen.call_count, 1)
+
+        # 本机出口检测（query=""）不走缓存
+        self.respond(fixture("keyless"))
+        api.lookup_ip("", use_cache=True)
+        self.respond(fixture("keyless"))
+        api.lookup_ip("", use_cache=True)
+        self.assertEqual(self.urlopen.call_count, 3)
+        api.clear_cache()

@@ -8,7 +8,7 @@ from .validate import is_ip
 
 
 def selftest(queries):
-    print("dkly IP Terminal %s — selftest" % __version__)
+    print("PureIP %s — selftest" % __version__)
     key = load_config().get("api_key") or None
     print("api key:", "已配置" if key else "未配置（免 key 模式）")
     failed = 0

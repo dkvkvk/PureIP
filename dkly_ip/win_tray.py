@@ -50,12 +50,14 @@ TPM_RETURNCMD = 0x0100
 MENU_SHOW = 1001
 MENU_CHECK = 1002
 MENU_COPY = 1003
-MENU_QUIT = 1004
+MENU_GUIDE = 1004
+MENU_QUIT = 1005
 
 MENU_ACTIONS = {
     MENU_SHOW: "show",
     MENU_CHECK: "check_self",
     MENU_COPY: "copy_self",
+    MENU_GUIDE: "guide",
     MENU_QUIT: "quit",
 }
 
@@ -214,7 +216,7 @@ class SystemTray:
         self._ready = threading.Event()
         self._started = False
         self._level = None
-        self._tooltip = "dkly IP Terminal"
+        self._tooltip = "PureIP"
         self._icons = {}
         self._owned_icons = []
         self._taskbar_created = 0
@@ -238,10 +240,10 @@ class SystemTray:
         self.stop()
         return False
 
-    def update(self, level, tooltip="dkly IP Terminal"):
+    def update(self, level, tooltip="PureIP"):
         """更新托盘状态图标与悬停文字（线程安全）。"""
         self._level = level
-        self._tooltip = (tooltip or "dkly IP Terminal")[:127]
+        self._tooltip = (tooltip or "PureIP")[:127]
         if not self.active:
             return
         self._pending.put(("update", self._level, self._tooltip))
@@ -251,7 +253,7 @@ class SystemTray:
         """弹出 Windows 托盘气泡通知（线程安全）。"""
         if not self.active:
             return
-        self._pending.put(("notify", (title or "dkly IP Terminal")[:63],
+        self._pending.put(("notify", (title or "PureIP")[:63],
                            (message or "")[:255], level))
         self._wake()
 
@@ -341,6 +343,7 @@ class SystemTray:
             api.append_menu(menu, MF_STRING, MENU_SHOW, "显示窗口")
             api.append_menu(menu, MF_STRING, MENU_CHECK, "立即检测本机 IP")
             api.append_menu(menu, MF_STRING, MENU_COPY, "复制本机 IP")
+            api.append_menu(menu, MF_STRING, MENU_GUIDE, "新手引导")
             api.append_menu(menu, MF_SEPARATOR, 0, None)
             api.append_menu(menu, MF_STRING, MENU_QUIT, "退出")
             pt = _Point()

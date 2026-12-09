@@ -147,3 +147,18 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(config.theme_name({}), "midnight")
         self.assertEqual(config.theme_name({"theme": "snow"}), "snow")
         self.assertEqual(config.theme_name({"theme": "unknown"}), "midnight")
+        self.assertFalse(config.onboarding_done({}))
+        self.assertTrue(config.onboarding_done({"onboarding_done": True}))
+
+    def test_migrates_legacy_config_directory_automatically(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            legacy = Path(tmp) / "dkly-ip-terminal"
+            legacy.mkdir()
+            (legacy / "config.json").write_text('{"topmost": false, "theme": "snow"}', encoding="utf-8")
+            (legacy / "history.json").write_text('[{"query": "1.1.1.1"}]', encoding="utf-8")
+            with patch.dict(os.environ, {"APPDATA": tmp}):
+                loaded = config.load_config()
+                hist = config.load_history()
+                self.assertEqual(loaded["theme"], "snow")
+                self.assertEqual(hist[0]["query"], "1.1.1.1")
+                self.assertTrue((Path(tmp) / "PureIP" / "config.json").is_file())

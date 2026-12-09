@@ -62,9 +62,9 @@ jobs:
       - name: Smoke test built exe
         shell: pwsh
         run: |
-          $exe = Resolve-Path dist/dkly-ip-terminal.exe
-          $env:APPDATA = Join-Path $env:RUNNER_TEMP "dkly-ip-terminal-smoke"
-          $log = Join-Path $env:APPDATA "dkly-ip-terminal\error.log"
+          $exe = Resolve-Path dist/PureIP.exe
+          $env:APPDATA = Join-Path $env:RUNNER_TEMP "pureip-smoke"
+          $log = Join-Path $env:APPDATA "PureIP\error.log"
           $p = Start-Process -FilePath $exe -PassThru
           try {
             Start-Sleep -Seconds 8
@@ -75,20 +75,20 @@ jobs:
             if ($p.HasExited) { throw "exe process not running after 8s" }
             Write-Output "exe smoke test passed"
           } finally {
-            Get-Process dkly-ip-terminal -ErrorAction SilentlyContinue | Stop-Process -Force
+            Get-Process PureIP -ErrorAction SilentlyContinue | Stop-Process -Force
           }
 
       - name: Verify artifact size
         shell: pwsh
         run: |
-          $size = (Get-Item dist/dkly-ip-terminal.exe).Length
+          $size = (Get-Item dist/PureIP.exe).Length
           Write-Output "exe size: $size bytes"
           if ($size -lt 1MB) { throw "exe suspiciously small: $size" }
 
       - uses: actions/upload-artifact@v4
         with:
-          name: dkly-ip-terminal-windows-x64
-          path: dist/dkly-ip-terminal.exe
+          name: PureIP-windows-x64
+          path: dist/PureIP.exe
           if-no-files-found: error
           retention-days: 7
 
@@ -101,11 +101,11 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: dkly-ip-terminal-windows-x64
+          name: PureIP-windows-x64
       - uses: softprops/action-gh-release@v2
         with:
-          name: dkly IP Terminal ${{ github.ref_name }}
-          files: dkly-ip-terminal.exe
+          name: PureIP ${{ github.ref_name }}
+          files: PureIP.exe
           fail_on_unmatched_files: true
           generate_release_notes: true
           prerelease: ${{ contains(github.ref_name, '-') }}

@@ -135,6 +135,13 @@ class WindowsDesktopTests(unittest.TestCase):
         self.assertEqual(app.theme_id, "snow")
         self.assertEqual(config.load_config()["theme"], "snow")
 
+        app.open_guide()
+        guide = app._dialogs["PureIP 新手引导"]
+        for _ in range(4):
+            self.find_widget(guide, tk.Button, "下一步 →").invoke()
+        self.find_widget(guide, tk.Button, "开始使用").invoke()
+        self.assertTrue(config.load_config()["onboarding_done"])
+
         warn_info = dict(clean_info, ip="1.1.1.1", cc="AU", conn_type="hosting",
                          sec={"vpn": False, "proxy": False, "tor": False, "hosting": True})
         app._render({"kind": "ip", "query": "", "data": warn_info, "self_check": True})

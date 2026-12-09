@@ -106,7 +106,7 @@ class Instance:
             if self._forward(args):
                 return False
             if time.monotonic() >= deadline:
-                raise InstanceError("无法连接正在运行的 dkly IP Terminal")
+                raise InstanceError("无法连接正在运行的 PureIP")
             # 已取得锁的实例可能还没发布端口，也可能正在退出。
             time.sleep(0.05)
 

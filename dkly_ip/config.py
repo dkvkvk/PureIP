@@ -1,5 +1,6 @@
 import json
 import os
+import shutil
 import sys
 import tempfile
 import time
@@ -10,11 +11,31 @@ from .secret import SecretError, protect, unprotect
 
 _WINDOWS = sys.platform == "win32"
 KEY_DECRYPT_FAILED = "_api_key_decrypt_failed"
+APP_DIR_NAME = "PureIP"
+LEGACY_DIR_NAME = "dkly-ip-terminal"
+
+
+def _base_config_root():
+    return os.environ.get("APPDATA") or os.path.expanduser("~/.config")
+
+
+def _migrate_legacy_dir(target):
+    legacy = os.path.join(_base_config_root(), LEGACY_DIR_NAME)
+    if os.path.exists(target) or not os.path.isdir(legacy):
+        return
+    with suppress(OSError):
+        os.makedirs(target, exist_ok=True)
+        for name in ("config.json", "history.json"):
+            src = os.path.join(legacy, name)
+            dst = os.path.join(target, name)
+            if os.path.isfile(src) and not os.path.exists(dst):
+                shutil.copy2(src, dst)
 
 
 def config_dir():
-    base = os.environ.get("APPDATA") or os.path.expanduser("~/.config")
-    return os.path.join(base, "dkly-ip-terminal")
+    target = os.path.join(_base_config_root(), APP_DIR_NAME)
+    _migrate_legacy_dir(target)
+    return target
 
 
 def config_path():
@@ -113,6 +134,10 @@ def close_to_tray_enabled(cfg) -> bool:
 
 def auto_shrink_orb_enabled(cfg) -> bool:
     return bool(cfg.get("auto_shrink_orb", True))
+
+
+def onboarding_done(cfg) -> bool:
+    return bool(cfg.get("onboarding_done", False))
 
 
 def load_history():

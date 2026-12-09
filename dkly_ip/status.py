@@ -80,7 +80,7 @@ def assess_ip(info) -> dict:
 def format_bar_summary(info, assessment) -> str:
     """生成收起状态栏显示的精简出口摘要。"""
     if not isinstance(info, dict) or not isinstance(assessment, dict):
-        return "DKLY IP TERMINAL"
+        return "PUREIP"
     ip = info.get("ip") or ""
     cc = info.get("cc") or ""
     level = assessment.get("level")
@@ -92,20 +92,20 @@ def format_bar_summary(info, assessment) -> str:
         head = " · ".join(x for x in (cc, ip, tag) if x)
     else:
         head = " · ".join(x for x in (cc, ip, "纯净") if x)
-    return head[:38] if head else "DKLY IP TERMINAL"
+    return head[:38] if head else "PUREIP"
 
 
 def format_tray_tooltip(info, assessment) -> str:
     """生成 Windows 系统托盘悬停文本（不超过 127 字符）。"""
     if not isinstance(info, dict) or not isinstance(assessment, dict):
-        return "dkly IP Terminal"
+        return "PureIP"
     ip = info.get("ip") or "未知 IP"
     cc = info.get("cc") or ""
     city = info.get("city") or ""
     place = " ".join(x for x in (cc, city) if x)
     headline = assessment.get("headline") or ""
     detail = " · ".join(x for x in (place, headline) if x)
-    tip = "dkly IP Terminal\n%s\n%s" % (ip, detail) if detail else "dkly IP Terminal\n%s" % ip
+    tip = "PureIP\n%s\n%s" % (ip, detail) if detail else "PureIP\n%s" % ip
     return tip[:127]
 
 

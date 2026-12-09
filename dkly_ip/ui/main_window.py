@@ -9,7 +9,7 @@ from ..api import ApiError, HOST, lookup_dns, lookup_ip
 from ..config import (KEY_DECRYPT_FAILED, add_history, alert_on_risk_enabled,
                       auto_check_self_enabled, auto_shrink_orb_enabled, close_to_tray_enabled,
                       global_hotkey_enabled, load_config, load_history, monitor_interval_seconds,
-                      save_config, save_history, theme_name)
+                      onboarding_done, save_config, save_history, theme_name)
 from ..formatting import copy_text, dns_lines, format_tz_offset, summarize
 from ..status import (CONN_LABEL, STATUS_BUSY, STATUS_CLEAN, STATUS_IDLE, STATUS_RISK,
                       STATUS_WARN, assess_ip, detect_egress_change, format_bar_summary,
@@ -55,7 +55,7 @@ class App(Dialogs):
         self._shrink_job = None
         self._menu_open = False
 
-        root.title("dkly IP Terminal")
+        root.title("PureIP")
         root.overrideredirect(True)
         root.configure(bg=self.palette["bg"])
         root.attributes("-topmost", self.topmost)
@@ -149,7 +149,7 @@ class App(Dialogs):
         self.bar_badge = StatusDot(bar, bg=p["bg"], font=self.f_tiny,
                                    level=STATUS_IDLE, palette=p)
         self.bar_badge.pack(side="left", padx=(4, 6))
-        self.title_label = tk.Label(bar, text="DKLY IP TERMINAL", bg=p["bg"], fg=p["muted"],
+        self.title_label = tk.Label(bar, text="PUREIP", bg=p["bg"], fg=p["muted"],
                                     font=self.f_tiny, anchor="w")
         self.title_label.pack(side="left", fill="x", expand=True)
         for widget in (self.bar_badge, self.title_label):
@@ -457,6 +457,7 @@ class App(Dialogs):
             menu.add_command(label="复制本机 IP (%s)" % self._egress["ip"],
                              command=lambda: self._clipboard(self._egress["ip"]))
         menu.add_command(label="切换配色 (%s)" % p["name"], command=self.cycle_theme)
+        menu.add_command(label="新手引导", command=lambda: (self.collapse(False), self.open_guide()))
         menu.add_separator()
         menu.add_command(label="退出", command=self.quit)
         self._menu_open = True
@@ -488,6 +489,9 @@ class App(Dialogs):
                     self._clipboard(self._egress["ip"])
                 else:
                     self.set_status("尚未获取本机 IP", self.palette["muted"])
+            elif action == "guide":
+                self.activate()
+                self.open_guide()
             elif action == "quit":
                 self.quit()
                 return
@@ -528,7 +532,7 @@ class App(Dialogs):
             color = self._level_color(self._egress["level"])
             self.title_label.configure(text=text, fg=color)
         else:
-            self.title_label.configure(text="DKLY IP TERMINAL", fg=self.palette["muted"])
+            self.title_label.configure(text="PUREIP", fg=self.palette["muted"])
 
     def toggle_topmost(self):
         self.topmost = not self.topmost
@@ -635,7 +639,7 @@ class App(Dialogs):
         if activate:
             self.activate()
         for flag, open_dialog in (("--help-window", self.open_help), ("--bulk", self.open_bulk),
-                                  ("--history", self.open_history)):
+                                  ("--history", self.open_history), ("--guide", self.open_guide)):
             if flag in args:
                 open_dialog()
         if args and args[0] and not args[0].startswith("-"):
@@ -643,6 +647,8 @@ class App(Dialogs):
             self._run_next_launch_query()
         elif initial and auto_check_self_enabled(self.cfg):
             self.check_self_ip()
+        if initial and not args and not onboarding_done(self.cfg):
+            self.root.after(450, self.open_guide)
 
     def _run_next_launch_query(self):
         if not self.busy and self._launch_queries:
@@ -699,7 +705,7 @@ class App(Dialogs):
             if error is not None:
                 self.bar_badge.set_level(STATUS_RISK)
                 self.orb_icon.set_level(STATUS_RISK)
-                self._tray.update(STATUS_RISK, "dkly IP Terminal\n本机出口检测失败")
+                self._tray.update(STATUS_RISK, "PureIP\n本机出口检测失败")
                 return
             assessment = assess_ip(info)
             self._apply_egress(info, assessment)
@@ -819,9 +825,9 @@ class App(Dialogs):
 
         def work():
             if query and not is_ip(query) and looks_like_host(query):
-                data = lookup_dns(query, key)
+                data = lookup_dns(query, key, use_cache=True)
                 return {"kind": "dns", "query": query, "data": data, "self_check": False}
-            return {"kind": "ip", "query": query, "data": lookup_ip(query, key),
+            return {"kind": "ip", "query": query, "data": lookup_ip(query, key, use_cache=not is_self),
                     "self_check": is_self}
 
         def done(result, error):
@@ -850,7 +856,7 @@ class App(Dialogs):
             if result.get("self_check"):
                 self.bar_badge.set_level(STATUS_RISK)
                 self.orb_icon.set_level(STATUS_RISK)
-                self._tray.update(STATUS_RISK, "dkly IP Terminal\n本机出口检测失败")
+                self._tray.update(STATUS_RISK, "PureIP\n本机出口检测失败")
             self.ip_label.configure(text="查询失败", fg=p["red"])
             self.verdict_label.configure(text=result["code"] or "ERROR", fg=p["red"])
             self.sub_label.configure(text=result["query"] or "本机出口检测")
