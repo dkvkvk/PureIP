@@ -22,12 +22,6 @@ PROBE_SERVICES = (
     ("GitHub", "https://github.com"),
 )
 
-EXTERNAL_TOOLS = (
-    ("IPPure", "https://ippure.com"),
-    ("Ping0", "https://ping0.cc"),
-    ("Fuck-Claude", "https://fuck-claude.com/zh/"),
-)
-
 
 def local_tz_offset_seconds() -> int:
     """返回当前系统本地时区相对 UTC 的秒数偏移。"""
@@ -84,38 +78,63 @@ def check_environment(ip_info, *, local_offset=None, sys_locale=None) -> dict:
         "is_zh_locale": is_zh,
         "locale_warn": locale_warn,
         "locale_detail": locale_detail,
+        "dual_stack_status": None,
+        "dual_stack_detail": "待接入双栈出口检测",
+        "dns_leak_status": None,
+        "dns_leak_detail": "待接入 DNS 出口检测",
+        "native_status": None,
+        "native_detail": "待接入原生/广播 IP 判定",
     }
 
 
 def compute_risk_score(ip_info, env=None) -> dict:
-    """计算 0–100 综合风险分（越低越纯净），返回分数、等级与中文说明。"""
+    """计算 0–100 综合风险分（越低越纯净），返回分数、等级、中文说明与扣分明细。"""
     if not isinstance(ip_info, dict):
-        return {"score": 100, "level": STATUS_RISK, "label": "检测异常"}
+        return {"score": 100, "level": STATUS_RISK, "label": "检测异常", "reasons": ["未获取到 IP 数据"]}
     if ip_info.get("bogon"):
-        return {"score": 50, "level": STATUS_WARN, "label": "保留地址"}
+        return {"score": 50, "level": STATUS_WARN, "label": "保留地址", "reasons": ["私有或保留网段 (+50)"]}
 
     score = 0
+    reasons = []
     sec = ip_info.get("sec") or {}
     if ip_info.get("conn_type") == "hosting" or sec.get("hosting"):
         score += 20
+        reasons.append("机房托管线路 (+20)")
     if sec.get("relay"):
         score += 15
+        reasons.append("网络中继节点 (+15)")
     if sec.get("vpn"):
         score += 30
+        reasons.append("命中 VPN 特征 (+30)")
     if sec.get("proxy"):
         score += 35
+        reasons.append("命中代理特征 (+35)")
     if sec.get("tor"):
         score += 50
+        reasons.append("命中 Tor 出口 (+50)")
     if sec.get("abuser"):
         score += 30
+        reasons.append("存在滥用记录 (+30)")
     if sec.get("threat") or sec.get("attacker"):
         score += 40
+        reasons.append("命中威胁/攻击源 (+40)")
 
     if isinstance(env, dict):
         if env.get("tz_match") is False:
             score += 10
+            reasons.append("系统与出口时区不一致 (+10)")
         if env.get("locale_warn"):
             score += 5
+            reasons.append("系统语言区域与出口不一致 (+5)")
+        if env.get("dual_stack_status") == STATUS_RISK:
+            score += 20
+            reasons.append("IPv4/IPv6 出口分流泄漏 (+20)")
+        if env.get("dns_leak_status") == STATUS_RISK:
+            score += 15
+            reasons.append("DNS 解析出口存在泄漏 (+15)")
+        if env.get("native_status") == STATUS_WARN:
+            score += 10
+            reasons.append("疑似广播/非原生 IP (+10)")
 
     score = max(0, min(100, score))
     if score <= 15:
@@ -127,7 +146,7 @@ def compute_risk_score(ip_info, env=None) -> dict:
         level, label = STATUS_WARN, "轻微风险"
     else:
         level, label = STATUS_RISK, "高风险"
-    return {"score": score, "level": level, "label": label}
+    return {"score": score, "level": level, "label": label, "reasons": reasons}
 
 
 def probe_service(name, url, timeout=6) -> dict:
