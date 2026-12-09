@@ -88,15 +88,19 @@ class Dialogs:
                        activebackground=p["bg"], activeforeground=p["fg"], selectcolor=p["card2"],
                        font=self.f_ui, highlightthickness=0).pack(anchor="w", padx=16, pady=(0, 6))
 
+        btnbar = tk.Frame(win, bg=p["bg"])
+        btnbar.pack(side="bottom", fill="x", padx=16, pady=(6, 14))
+
         cols = tk.Frame(win, bg=p["bg"])
         cols.pack(fill="both", expand=True, padx=16)
         cols.columnconfigure(0, weight=1)
 
         result = tk.Text(cols, bg=p["card"], fg=p["fg"], font=self.f_mono, relief="flat", bd=0,
-                         highlightthickness=1, highlightbackground=p["line"], wrap="none", height=1)
+                         highlightthickness=1, highlightbackground=p["line"], wrap="none",
+                         width=1, height=1)
         scroll = tk.Scrollbar(cols, command=result.yview, bg=p["card2"], troughcolor=p["card"], width=10)
-        result.pack(side="left", fill="both", expand=True)
         scroll.pack(side="right", fill="y")
+        result.pack(side="left", fill="both", expand=True)
         result.configure(yscrollcommand=scroll.set, state="disabled")
         result.tag_configure("err", foreground=p["red"])
         last_rows, last_invalid = [], []
@@ -192,8 +196,6 @@ class Dialogs:
             else:
                 status("CSV 导出成功", p["green_fg"])
 
-        btnbar = tk.Frame(win, bg=p["bg"])
-        btnbar.pack(fill="x", padx=16, pady=(6, 14))
         go = button(btnbar, "查询", do_query, bg=p["accent"], fg=p["accent_fg"],
                     font=self.f_ui_b, padx=18)
         go.pack(side="left")
@@ -222,11 +224,14 @@ class Dialogs:
                                 highlightthickness=1, highlightbackground=p["line"])
         filter_entry.pack(side="left", fill="x", expand=True, padx=(8, 0), ipady=3)
 
+        btnbar = tk.Frame(win, bg=p["bg"])
+        btnbar.pack(side="bottom", fill="x", padx=16, pady=12)
+
         frame = self._dialog_card(win)
-        canvas = tk.Canvas(frame, bg=p["card"], highlightthickness=0, height=1)
+        canvas = tk.Canvas(frame, bg=p["card"], highlightthickness=0, width=1, height=1)
         scroll = tk.Scrollbar(frame, command=canvas.yview, bg=p["card2"], troughcolor=p["card"], width=10)
-        canvas.pack(side="left", fill="both", expand=True)
         scroll.pack(side="right", fill="y")
+        canvas.pack(side="left", fill="both", expand=True)
         canvas.configure(yscrollcommand=scroll.set)
         inner = tk.Frame(canvas, bg=p["card"])
         canvas.create_window((0, 0), window=inner, anchor="nw")
@@ -267,8 +272,6 @@ class Dialogs:
         trace = keyword.trace_add("write", lambda *_: rerender())
         filter_entry.bind("<Destroy>", lambda e: keyword.trace_remove("write", trace))
         rerender()
-        btnbar = tk.Frame(win, bg=p["bg"])
-        btnbar.pack(fill="x", padx=16, pady=12)
 
         def clear():
             if self._save_history([]):
@@ -282,21 +285,33 @@ class Dialogs:
         button(btnbar, "清空历史", clear, bg=p["card2"], fg=p["red"], font=self.f_ui).pack(side="right")
 
     def open_help(self):
-        win = self._make_dialog("帮助", (520, 560), (20, 30))
+        win = self._make_dialog("帮助", (460, 450), (20, 24))
         if win is None:
             return
         p = self.palette
 
+        foot = tk.Frame(win, bg=p["bg"])
+        foot.pack(side="bottom", fill="x", padx=16, pady=12)
+
+        def replay_guide():
+            win.destroy()
+            self.open_guide()
+
+        button(foot, "一步步新手引导", replay_guide, bg=p["card2"], fg=p["accent"],
+               font=self.f_ui_b, padx=14).pack(side="left")
+        button(foot, "知道了", win.destroy, bg=p["accent"], fg=p["accent_fg"],
+               font=self.f_ui_b, padx=20).pack(side="right")
+
         tk.Label(win, text="PureIP · 使用帮助", bg=p["bg"], fg=p["accent"],
-                 font=self.f_big, anchor="w").pack(fill="x", padx=16, pady=(14, 8))
+                 font=self.f_big, anchor="w").pack(fill="x", padx=16, pady=(12, 8))
 
         frame = self._dialog_card(win)
-        text = tk.Text(frame, bg=p["card"], fg=p["fg"], font=self.f_ui, relief="flat", bd=0,
-                       highlightthickness=0, wrap="word", padx=12, pady=10)
-        text.pack(fill="both", expand=True)
+        text = tk.Text(frame, bg=p["card"], fg=p["fg"], font=self.f_ui_s, relief="flat", bd=0,
+                       highlightthickness=0, wrap="char", padx=12, pady=10, width=1, height=1)
         scroll = tk.Scrollbar(frame, command=text.yview, bg=p["card2"], troughcolor=p["card"],
                               width=10)
         scroll.pack(side="right", fill="y")
+        text.pack(side="left", fill="both", expand=True)
         text.configure(yscrollcommand=scroll.set)
 
         help_text = (
@@ -331,18 +346,6 @@ class Dialogs:
         )
         text.insert("1.0", help_text)
         text.configure(state="disabled")
-
-        foot = tk.Frame(win, bg=p["bg"])
-        foot.pack(fill="x", padx=16, pady=12)
-
-        def replay_guide():
-            win.destroy()
-            self.open_guide()
-
-        button(foot, "一步步新手引导", replay_guide, bg=p["card2"], fg=p["accent"],
-               font=self.f_ui_b, padx=14).pack(side="left")
-        button(foot, "知道了", win.destroy, bg=p["accent"], fg=p["accent_fg"],
-               font=self.f_ui_b, padx=20).pack(side="right")
 
     def open_settings(self):
         win = self._make_dialog("设置", None, (40, 60))
