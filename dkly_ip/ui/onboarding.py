@@ -8,7 +8,7 @@ from .widgets import button
 
 ARROW_H = 10
 ARROW_W = 18
-POPOVER_W = 300
+POPOVER_W = 324
 CHROMA = "#010203"
 
 TOUR_STEPS = (
@@ -16,31 +16,43 @@ TOUR_STEPS = (
         "target": "btn_self",
         "side": "below",
         "title": "一键查本机 · 查 IP 与域名",
-        "desc": "点「本机」检测当前公网出口；在左侧输入框输入 IP 查归属与风险，输入域名查 DNS，复制链接后切回窗口回车可直查。",
+        "desc": "点「本机」实时检测当前公网出口；左侧输入 IP 查归属与纯净度，输入域名查 DNS。复制链接或 IP 后切回窗口，直接回车就能查。",
+        "action": ("立即查本机", "check_self_ip", False),
     },
     {
         "target": "card_badge",
         "side": "below",
-        "title": "红 / 黄 / 绿状态与风险分",
-        "desc": "绿对勾 = 出口纯净，黄感叹号 = 机房注意，红感叹号 = VPN/代理/威胁风险；右上角同步展示 0–100 综合风险分。",
+        "title": "红 / 黄 / 绿状态与 0–100 风险分",
+        "desc": "绿对勾 = 出口纯净，黄感叹号 = 机房注意，红感叹号 = VPN/代理/Tor/威胁风险。右上角与进度条实时展示综合风险分，右键卡片可快捷复制。",
+        "action": None,
     },
     {
         "target": "btn_min",
         "side": "below",
-        "title": "悬浮球与一键换肤",
-        "desc": "点「●」或点击其他软件自动缩成圆形悬浮球（单击展开、按住拖动、右键菜单）；点「◐」切换 3 套配色；Ctrl+Alt+I 随时唤出。",
+        "title": "圆形悬浮球与 3 套配色",
+        "desc": "点「●」、按 Esc 或切换其他软件时自动缩成圆形悬浮球（单击展开、按住拖动、右键菜单）；点「◐」切换 3 套配色，Ctrl+Alt+I 随时唤出。",
+        "action": None,
     },
     {
         "target": "btn_diag",
         "side": "above",
-        "title": "环境体检 · 日志扫描 · 历史",
-        "desc": "点「体检」查看多源风险评分、泄漏检测与 AI 测速；「扫描」可导入日志批量排查最多 100 个 IP 并一键导出防火墙封禁规则；「历史」支持实时搜索。",
+        "title": "深度环境体检与 AI 测速",
+        "desc": "一键执行多源交叉验证、DNSBL 黑名单、RDAP 原生 IP、IPv4/IPv6 双栈与 DNS 泄漏检测，并实测 Claude / ChatGPT / Gemini 连通风控。",
+        "action": ("打开体检", "open_diagnostics", True),
+    },
+    {
+        "target": "btn_scan",
+        "side": "above",
+        "title": "入站日志风险扫描与封禁导出",
+        "desc": "支持导入 Nginx / SSH / 防火墙日志（单次最多 100 个公网 IP），自动按风险分与出现频次排序，双击复核，一键导出 Nginx / iptables / netsh 封禁规则。",
+        "action": ("打开扫描", "open_bulk", True),
     },
     {
         "target": "btn_settings",
         "side": "above",
-        "title": "免费 API Key 与开机自启",
-        "desc": "免 key 即可使用；点「设置」填入免费 key 解锁完整风险信号，并可开启定时巡检、关闭藏托盘与开机自启动。",
+        "title": "免费 API Key、定时巡检与开机自启",
+        "desc": "免 key 即可用；填入免费 key 解锁完整风险信号（Windows 本机 DPAPI 加密保存），并可开启定时巡检、变红气泡提醒与开机自启动。",
+        "action": ("打开设置", "open_settings", True),
     },
 )
 
@@ -72,7 +84,7 @@ def open_onboarding_dialog(app):
     except tk.TclError:
         win.configure(bg=p["bg"])
 
-    state = {"index": 0, "highlighted": None}
+    state = {"index": 0, "highlighted": None, "alive": True}
 
     def restore_highlight():
         prev = state["highlighted"]
@@ -110,6 +122,7 @@ def open_onboarding_dialog(app):
 
     def on_destroy(event):
         if event.widget is win:
+            state["alive"] = False
             restore_highlight()
             app._dialogs.pop(key, None)
 
@@ -125,30 +138,44 @@ def open_onboarding_dialog(app):
                           bd=0, highlightthickness=0)
 
     inner = tk.Frame(card, bg=p["card"])
-    inner.pack(fill="both", expand=True, padx=12, pady=10)
+    inner.pack(fill="both", expand=True, padx=13, pady=11)
 
     head = tk.Frame(inner, bg=p["card"])
     head.pack(fill="x")
     step_lbl = tk.Label(head, text="", bg=p["card2"], fg=p["accent"],
-                        font=app.f_tiny, padx=6, pady=1)
+                        font=app.f_tiny, padx=7, pady=1)
     step_lbl.pack(side="left")
     dots = tk.Frame(head, bg=p["card"])
     dots.pack(side="right")
     dot_labels = []
-    for _ in TOUR_STEPS:
-        d = tk.Label(dots, text="●", bg=p["card"], fg=p["line"], font=app.f_tiny, padx=1)
+
+    def jump_to(index):
+        if 0 <= index < len(TOUR_STEPS):
+            state["index"] = index
+            render()
+
+    for i in range(len(TOUR_STEPS)):
+        d = tk.Label(dots, text="●", bg=p["card"], fg=p["line"], font=app.f_tiny,
+                     padx=2, cursor="hand2")
         d.pack(side="left")
+        d.bind("<Button-1>", lambda e, idx=i: jump_to(idx))
         dot_labels.append(d)
 
     title_lbl = tk.Label(inner, text="", bg=p["card"], fg=p["fg"],
                          font=app.f_ui_b, anchor="w")
-    title_lbl.pack(fill="x", pady=(6, 3))
+    title_lbl.pack(fill="x", pady=(7, 3))
     desc_lbl = tk.Label(inner, text="", bg=p["card"], fg=p["muted"],
-                        font=app.f_ui_s, anchor="w", justify="left", wraplength=POPOVER_W - 28)
-    desc_lbl.pack(fill="x", pady=(0, 10))
+                        font=app.f_ui_s, anchor="w", justify="left", wraplength=POPOVER_W - 30)
+    desc_lbl.pack(fill="x", pady=(0, 8))
+
+    # 可选快捷体验操作行
+    action_row = tk.Frame(inner, bg=p["card"])
+    action_btn = button(action_row, "", lambda: None, bg=p["card2"], fg=p["accent"],
+                        font=app.f_tiny, padx=8, pady=2)
+    action_btn.pack(side="left")
 
     foot = tk.Frame(inner, bg=p["card"])
-    foot.pack(fill="x")
+    foot.pack(fill="x", pady=(4, 0))
     button(foot, "跳过", finish, bg=p["card2"], fg=p["muted"],
            font=app.f_ui_s, padx=8, pady=3).pack(side="left")
 
@@ -186,27 +213,16 @@ def open_onboarding_dialog(app):
             canvas.create_line(ax - half + 2, 0, ax + half - 2, 0,
                                fill=p["card"], width=3)
 
-    def render():
-        idx = state["index"]
-        step = TOUR_STEPS[idx]
-        total = len(TOUR_STEPS)
-
-        step_lbl.configure(text="%d / %d" % (idx + 1, total))
-        for i, lbl in enumerate(dot_labels):
-            lbl.configure(fg=p["accent"] if i == idx else p["line"])
-        title_lbl.configure(text=step["title"])
-        desc_lbl.configure(text=step["desc"])
-        prev_btn.configure(state="normal" if idx > 0 else "disabled")
-        next_btn.configure(text="开始使用" if idx == total - 1 else "下一步 →")
-
+    def position_popover():
+        if not win.winfo_exists():
+            return
+        step = TOUR_STEPS[state["index"]]
         target = getattr(app, step["target"], None)
-        apply_highlight(target)
+        side = step["side"]
 
         top_arrow.pack_forget()
         card.pack_forget()
         bot_arrow.pack_forget()
-
-        side = step["side"]
         if side == "below":
             top_arrow.pack(fill="x")
             card.pack(fill="both", expand=True)
@@ -217,7 +233,7 @@ def open_onboarding_dialog(app):
         win.update_idletasks()
         app.root.update_idletasks()
         pop_w = POPOVER_W
-        pop_h = max(win.winfo_reqheight(), 120)
+        pop_h = max(win.winfo_reqheight(), 126)
         left, top, right, bottom = screen_bounds(app.root)
 
         if target is not None and target.winfo_exists():
@@ -258,7 +274,52 @@ def open_onboarding_dialog(app):
         win.geometry("%dx%d+%d+%d" % (pop_w, pop_h, px, py))
         win.lift()
 
+    def trigger_action(method_name, close_after):
+        fn = getattr(app, method_name, None)
+        if close_after:
+            finish()
+        if callable(fn):
+            fn()
+
+    def render():
+        idx = state["index"]
+        step = TOUR_STEPS[idx]
+        total = len(TOUR_STEPS)
+
+        step_lbl.configure(text="步骤 %d / %d" % (idx + 1, total))
+        for i, lbl in enumerate(dot_labels):
+            lbl.configure(fg=p["accent"] if i == idx else p["line"])
+        title_lbl.configure(text=step["title"])
+        desc_lbl.configure(text=step["desc"])
+
+        action = step.get("action")
+        if action:
+            act_label, method_name, close_after = action
+            action_btn.configure(
+                text="▸ " + act_label,
+                command=lambda m=method_name, c=close_after: trigger_action(m, c),
+            )
+            if not action_row.winfo_ismapped():
+                action_row.pack(fill="x", pady=(0, 6), before=foot)
+        else:
+            action_row.pack_forget()
+
+        prev_btn.configure(state="normal" if idx > 0 else "disabled")
+        next_btn.configure(text="开始使用" if idx == total - 1 else "下一步 →")
+
+        target = getattr(app, step["target"], None)
+        apply_highlight(target)
+        position_popover()
+
+    def on_root_configure(_event):
+        if state["alive"] and win.winfo_exists():
+            position_popover()
+
+    app.root.bind("<Configure>", on_root_configure, add="+")
     win.bind("<Escape>", lambda e: finish())
     win.bind("<Right>", lambda e: go_next())
+    win.bind("<Return>", lambda e: go_next())
+    win.bind("<space>", lambda e: go_next())
     win.bind("<Left>", lambda e: go_prev())
     render()
+    win.focus_force()

@@ -205,6 +205,8 @@ class App(Dialogs):
                 self.copy = lbl
             elif text == "体检":
                 self.btn_diag = lbl
+            elif text == "扫描":
+                self.btn_scan = lbl
             elif text == "设置":
                 self.btn_settings = lbl
 

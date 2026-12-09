@@ -141,7 +141,7 @@ class WindowsDesktopTests(unittest.TestCase):
 
         app.open_guide()
         guide = app._dialogs["PureIP 新手引导"]
-        for _ in range(4):
+        for _ in range(5):
             self.find_widget(guide, tk.Button, "下一步 →").invoke()
         self.find_widget(guide, tk.Button, "开始使用").invoke()
         self.assertTrue(config.load_config()["onboarding_done"])
