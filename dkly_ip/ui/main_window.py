@@ -11,7 +11,7 @@ from ..config import (KEY_DECRYPT_FAILED, add_history, alert_on_risk_enabled,
                       global_hotkey_enabled, load_config, load_history, monitor_interval_seconds,
                       onboarding_done, save_config, save_history, theme_name)
 from ..env_check import check_environment
-from ..formatting import copy_text, dns_lines, format_tz_offset, summarize
+from ..formatting import clip, copy_text, dns_lines, format_tz_offset, summarize
 from ..reputation import build_reputation, lookup_assessment_ip, lookup_reputation
 from ..status import (STATUS_BUSY, STATUS_CLEAN, STATUS_IDLE, STATUS_RISK,
                       STATUS_WARN, assess_ip, detect_egress_change, format_bar_summary,
@@ -222,7 +222,7 @@ class App(Dialogs):
         self._query_text = tk.StringVar(master=self.root)
         self.entry = tk.Entry(holder, bg=p["card"], fg=p["fg"], insertbackground=p["accent"],
                               relief="flat", font=self.f_mono, bd=0, highlightthickness=0,
-                              textvariable=self._query_text)
+                              width=1, textvariable=self._query_text)
         self.entry.pack(fill="both", expand=True, padx=10, pady=6)
         self.entry.bind("<Return>", lambda e: self.run_query(use_clipboard_hint=True))
         self.entry.bind("<Button-1>", lambda e: self.entry.focus_force())
@@ -279,14 +279,18 @@ class App(Dialogs):
         self.top_line = top_line
         self.ip_label = tk.Label(top_line, text="—", bg=p["card"], fg=p["fg"],
                                  font=self.f_num, anchor="w")
-        self.ip_label.pack(side="left")
-        self.verdict_label = tk.Label(top_line, text="等待检测", bg=p["card2"], fg=p["dim"],
-                                      font=self.f_ui_s, padx=8, pady=2, anchor="e")
-        self.verdict_label.pack(side="right", padx=(8, 0))
+        self.ip_label.pack(side="left", fill="x", expand=True)
+
+        verdict_line = tk.Frame(head_text, bg=p["card"])
+        verdict_line.pack(fill="x", pady=(3, 0))
+        self.verdict_line = verdict_line
+        self.verdict_label = tk.Label(verdict_line, text="等待检测", bg=p["card2"], fg=p["dim"],
+                                      font=self.f_ui_s, padx=7, pady=1, anchor="w")
+        self.verdict_label.pack(side="left")
 
         self.sub_label = tk.Label(head_text, text="输入 IP 或域名回车，或点「本机」检测出口",
-                                  bg=p["card"], fg=p["dim"], font=self.f_mono, anchor="w")
-        self.sub_label.pack(fill="x", pady=(2, 0))
+                                  bg=p["card"], fg=p["dim"], font=self.f_tiny, anchor="w")
+        self.sub_label.pack(fill="x", pady=(3, 0))
 
         # 卡片内 3px 风险分进度轨（空闲/DNS 时呈柔和分隔线）
         self.divider = tk.Frame(self.card, bg=p["divider"], height=3)
@@ -335,7 +339,7 @@ class App(Dialogs):
         klbl.pack(side="left", padx=(0, 8), pady=(1, 0))
         self._info_key_labels.append((row, klbl))
         val = tk.Label(row, text="", bg=p["card"], fg=p["fg"], font=font,
-                       anchor="w", justify="left", wraplength=350)
+                       anchor="w", justify="left", wraplength=330)
         val.pack(side="left", fill="x", expand=True)
         return row, val
 
@@ -402,6 +406,7 @@ class App(Dialogs):
         self.card_badge.configure(bg=p["card"])
         self.head_text.configure(bg=p["card"])
         self.top_line.configure(bg=p["card"])
+        self.verdict_line.configure(bg=p["card"])
         self.ip_label.configure(bg=p["card"], fg=p["fg"])
         self.verdict_label.configure(bg=p["card2"])
         self.sub_label.configure(bg=p["card"], fg=p["dim"])
@@ -995,10 +1000,10 @@ class App(Dialogs):
         if info.get("type"):
             head.append(info["type"])
         if reputation["ptr"]:
-            head.append("PTR " + reputation["ptr"])
+            head.append("PTR " + clip(reputation["ptr"], 30))
         if info.get("source") == "keyless":
             head.append("免 key")
-        self.sub_label.configure(text=" · ".join(head) or "")
+        self.sub_label.configure(text=clip(" · ".join(head), 46) if head else "")
 
         if info.get("bogon"):
             self._set_info_row(self.geo_row, self.geo_label, "私有 / 保留地址", fg=p["muted"])
