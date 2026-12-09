@@ -81,7 +81,7 @@ def _is_transient_transport_error(exc) -> bool:
             or "No such file or directory" in text)
 
 
-def _request(method, url, body=None, key=None):
+def _request(method, url, body=None, key=None, *, timeout=None):
     headers = {"User-Agent": UA, "Accept": "application/json"}
     if key:
         headers["X-API-Key"] = key
@@ -92,9 +92,11 @@ def _request(method, url, body=None, key=None):
     request = urllib.request.Request(url, data=encoded, headers=headers, method=method)
     ctx = _ssl_context()
     raw = ""
-    for attempt in range(3):
+    attempts = 3 if timeout is None else 1
+    for attempt in range(attempts):
         try:
-            with urllib.request.urlopen(request, timeout=TIMEOUT, context=ctx) as response:
+            with urllib.request.urlopen(request, timeout=TIMEOUT if timeout is None else timeout,
+                                        context=ctx) as response:
                 raw = response.read().decode("utf-8", "replace")
             break
         except urllib.error.HTTPError as exc:
@@ -111,7 +113,7 @@ def _request(method, url, body=None, key=None):
         except urllib.error.URLError as exc:
             if isinstance(exc.reason, socket.timeout):
                 raise ApiError("请求超时", "TIMEOUT") from exc
-            if attempt < 2 and _is_transient_transport_error(exc):
+            if attempt + 1 < attempts and _is_transient_transport_error(exc):
                 time.sleep(0.25 * (attempt + 1))
                 continue
             if _is_transient_transport_error(exc):
@@ -120,7 +122,7 @@ def _request(method, url, body=None, key=None):
         except socket.timeout as exc:
             raise ApiError("请求超时", "TIMEOUT") from exc
         except (OSError, http.client.HTTPException) as exc:
-            if attempt < 2 and _is_transient_transport_error(exc):
+            if attempt + 1 < attempts and _is_transient_transport_error(exc):
                 time.sleep(0.25 * (attempt + 1))
                 continue
             if _is_transient_transport_error(exc):
@@ -138,7 +140,7 @@ def _request(method, url, body=None, key=None):
     return result
 
 
-def lookup_ip(query, api_key=None, *, use_cache=False):
+def lookup_ip(query, api_key=None, *, use_cache=False, timeout=None):
     query = (query or "").strip()
     if query and not is_ip(query):
         raise ApiError("不是合法 IP：%s" % query, "INVALID_IP")
@@ -149,13 +151,13 @@ def lookup_ip(query, api_key=None, *, use_cache=False):
             return dict(cached)
     if api_key:
         url = API + "/" + ("?ip=" + urllib.parse.quote(query) if query else "")
-        result = _request("GET", url, key=api_key)
+        result = _request("GET", url, key=api_key, timeout=timeout)
         if not result.get("ip"):
             raise ApiError("服务器返回的数据缺少 IP", "BAD_RESPONSE")
         normalized = norm_keyed(result)
     else:
         url = HOST + ("/" + urllib.parse.quote(query) if query else "") + "/json"
-        normalized = norm_keyless(_request("GET", url))
+        normalized = norm_keyless(_request("GET", url, timeout=timeout))
     if cache_key is not None:
         _cache_set(cache_key, normalized)
     return normalized
