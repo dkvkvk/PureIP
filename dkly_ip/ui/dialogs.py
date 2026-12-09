@@ -8,8 +8,11 @@ from ..autostart import SUPPORTED as AUTOSTART_SUPPORTED, is_autostart_enabled, 
 from ..config import (KEY_DECRYPT_FAILED, add_history, alert_on_risk_enabled,
                       auto_check_self_enabled, auto_shrink_orb_enabled, close_to_tray_enabled,
                       filter_history, global_hotkey_enabled, monitor_interval_seconds)
+from ..env_check import (EXTERNAL_TOOLS, PROBE_SERVICES, check_environment,
+                         compute_risk_score, probe_all_services)
 from ..export import bulk_rows_to_csv
 from ..formatting import clip
+from ..status import CONN_LABEL, STATUS_CLEAN, STATUS_RISK, STATUS_WARN
 from ..validate import extract_ips, parse_bulk_input
 from ..win_hotkey import SUPPORTED as HOTKEY_SUPPORTED
 from ..win_tray import SUPPORTED as TRAY_SUPPORTED
@@ -65,6 +68,128 @@ class Dialogs:
 
     def open_guide(self):
         open_onboarding_dialog(self)
+
+    def open_diagnostics(self):
+        """环境体检：0–100 风险分、时区/语言一致性、AI 服务连通测速与三站一键复核。"""
+        win = self._make_dialog("环境体检", None, (16, 20))
+        if win is None:
+            return
+        p = self.palette
+
+        foot = tk.Frame(win, bg=p["bg"])
+        foot.pack(side="bottom", fill="x", padx=16, pady=(8, 12))
+        tk.Label(foot, text="网页复核：", bg=p["bg"], fg=p["dim"],
+                 font=self.f_ui_s).pack(side="left")
+        for site_name, site_url in EXTERNAL_TOOLS:
+            button(foot, site_name, lambda u=site_url: self._open_url(u),
+                   bg=p["card2"], fg=p["accent"], font=self.f_ui_s,
+                   padx=8, pady=4).pack(side="left", padx=(4, 0))
+
+        # 顶部风险评分头
+        egress_info = (self._egress or {}).get("info")
+        if egress_info is None and self.last_result and self.last_result.get("kind") == "ip":
+            egress_info = self.last_result.get("data")
+        env = check_environment(egress_info)
+        risk = compute_risk_score(egress_info, env) if egress_info else None
+
+        head = tk.Frame(win, bg=p["bg"])
+        head.pack(fill="x", padx=16, pady=(12, 8))
+        tk.Label(head, text="PureIP · 环境体检", bg=p["bg"], fg=p["accent"],
+                 font=self.f_big, anchor="w").pack(side="left")
+        if risk is not None:
+            rcolor = (p["green_fg"] if risk["level"] == STATUS_CLEAN
+                      else p["warn_fg"] if risk["level"] == STATUS_WARN else p["red"])
+            score_text = "风险分 %d/100 · %s" % (risk["score"], risk["label"])
+        else:
+            rcolor, score_text = p["dim"], "尚未检测本机出口"
+        tk.Label(head, text=score_text, bg=p["bg"], fg=rcolor,
+                 font=self.f_ui_b, anchor="e").pack(side="right")
+
+        # 1. 本机环境一致性卡片
+        env_card = tk.Frame(win, bg=p["card"], highlightthickness=1,
+                            highlightbackground=p["line"])
+        env_card.pack(fill="x", padx=16, pady=(0, 8))
+        env_body = tk.Frame(env_card, bg=p["card"])
+        env_body.pack(fill="x", padx=12, pady=8)
+
+        def env_row(label, value, color):
+            r = tk.Frame(env_body, bg=p["card"])
+            r.pack(fill="x", pady=2)
+            tk.Label(r, text=label, bg=p["card"], fg=p["dim"], font=self.f_ui_s,
+                     width=8, anchor="w").pack(side="left")
+            tk.Label(r, text=value, bg=p["card"], fg=color, font=self.f_ui_s,
+                     anchor="w", justify="left", wraplength=330).pack(side="left", fill="x", expand=True)
+
+        if egress_info:
+            ctype = CONN_LABEL.get(egress_info.get("conn_type") or "") or "未知类型"
+            ip_line = "%s (%s · %s)" % (
+                egress_info.get("ip") or "—", egress_info.get("cc") or "?", ctype
+            )
+            env_row("当前出口", ip_line, p["fg"])
+        else:
+            env_row("当前出口", "请先在主窗口点「本机」检测出口", p["muted"])
+
+        tz_color = (p["green_fg"] if env["tz_match"] is True
+                    else p["warn_fg"] if env["tz_match"] is False else p["muted"])
+        env_row("时区比对", env["tz_detail"], tz_color)
+        env_row("系统语言", env["locale_detail"],
+                p["warn_fg"] if env["locale_warn"] else p["green_fg"])
+
+        # 2. AI & 常用服务连通性测速卡片
+        probe_card = tk.Frame(win, bg=p["card"], highlightthickness=1,
+                              highlightbackground=p["line"])
+        probe_card.pack(fill="both", expand=True, padx=16)
+        probe_head = tk.Frame(probe_card, bg=p["card"])
+        probe_head.pack(fill="x", padx=12, pady=(8, 4))
+        tk.Label(probe_head, text="AI 与常用服务连通性", bg=p["card"], fg=p["fg"],
+                 font=self.f_ui_b).pack(side="left")
+        probe_status = tk.Label(probe_head, text="测速中…", bg=p["card"], fg=p["accent"],
+                                font=self.f_tiny)
+        probe_status.pack(side="right")
+
+        probe_rows = {}
+        list_frame = tk.Frame(probe_card, bg=p["card"])
+        list_frame.pack(fill="x", padx=12, pady=(0, 8))
+        for name, _url in PROBE_SERVICES:
+            r = tk.Frame(list_frame, bg=p["card"])
+            r.pack(fill="x", pady=2)
+            dot = tk.Label(r, text="●", bg=p["card"], fg=p["dim"], font=self.f_tiny)
+            dot.pack(side="left", padx=(0, 6))
+            tk.Label(r, text=name, bg=p["card"], fg=p["fg"], font=self.f_mono,
+                     width=9, anchor="w").pack(side="left")
+            val = tk.Label(r, text="等待测速…", bg=p["card"], fg=p["dim"],
+                           font=self.f_ui_s, anchor="w")
+            val.pack(side="left", fill="x", expand=True)
+            probe_rows[name] = (dot, val)
+
+        def run_probes():
+            retest_btn.configure(state="disabled", text="测速中…")
+            probe_status.configure(text="并发检测中…", fg=p["accent"])
+            for dot, val in probe_rows.values():
+                dot.configure(fg=p["accent"])
+                val.configure(text="检测中…", fg=p["muted"])
+
+            def done(results, error):
+                retest_btn.configure(state="normal", text="重新测速")
+                if error is not None or not results:
+                    probe_status.configure(text="测速失败", fg=p["red"])
+                    return
+                ok_cnt = sum(1 for item in results if item["status"] == STATUS_CLEAN)
+                probe_status.configure(text="%d / %d 可用" % (ok_cnt, len(results)),
+                                       fg=p["green_fg"] if ok_cnt == len(results) else p["warn_fg"])
+                for item in results:
+                    dot, val = probe_rows[item["name"]]
+                    c = (p["green_fg"] if item["status"] == STATUS_CLEAN
+                         else p["warn_fg"] if item["status"] == STATUS_WARN else p["red"])
+                    dot.configure(fg=c)
+                    val.configure(text=item["summary"], fg=c)
+
+            run_background(self.root, win, probe_all_services, done)
+
+        retest_btn = button(foot, "重新测速", run_probes, bg=p["accent"], fg=p["accent_fg"],
+                            font=self.f_ui_b, padx=12, pady=4)
+        retest_btn.pack(side="right")
+        win.after(120, run_probes)
 
     def open_bulk(self):
         win = self._make_dialog("批量查询", (600, 500), (-60, 20))
@@ -348,66 +473,73 @@ class Dialogs:
         text.configure(state="disabled")
 
     def open_settings(self):
-        win = self._make_dialog("设置", None, (40, 60))
+        win = self._make_dialog("设置", None, (40, 40))
         if win is None:
             return
         p = self.palette
 
+        # 底部按钮栏先用 side="bottom" 固定占位，高分屏绝不截断
+        buttons = tk.Frame(win, bg=p["bg"])
+        buttons.pack(side="bottom", fill="x", padx=16, pady=(6, 14))
+
         tk.Label(win, text="dklyIPdatabase API Key", bg=p["bg"], fg=p["fg"], font=self.f_ui_b,
-                 anchor="w").pack(fill="x", padx=16, pady=(14, 2))
-        tk.Label(win, text="留空则使用免 key 端点（仅 IP 基础字段）。\n免费注册：ipinfo.dkly.net/dashboard/register.php",
-                 bg=p["bg"], fg=p["dim"], font=self.f_tiny, justify="left", anchor="w").pack(fill="x", padx=16)
+                 anchor="w").pack(fill="x", padx=16, pady=(12, 2))
+        tk.Label(win, text="留空则使用免 key 端点（仅 IP 基础字段）。免费注册：ipinfo.dkly.net/dashboard/register.php",
+                 bg=p["bg"], fg=p["dim"], font=self.f_tiny, justify="left",
+                 anchor="w").pack(fill="x", padx=16)
 
         entry = tk.Entry(win, bg=p["card2"], fg=p["fg"], insertbackground=p["accent"], relief="flat",
-                         font=self.f_mono, width=44, highlightthickness=1,
+                         font=self.f_mono, width=46, highlightthickness=1,
                          highlightbackground=p["line"])
-        entry.pack(fill="x", padx=16, pady=10, ipady=5)
+        entry.pack(fill="x", padx=16, pady=(8, 8), ipady=4)
         entry.insert(0, self.cfg.get("api_key") or "")
         entry.focus_set()
 
-        def chk(text, var, enabled=True):
-            tk.Checkbutton(
-                win, text=text, variable=var, bg=p["bg"], fg=p["fg"],
-                activebackground=p["bg"], activeforeground=p["fg"], selectcolor=p["card2"],
-                state="normal" if enabled else "disabled",
-                font=self.f_ui, highlightthickness=0,
-            ).pack(anchor="w", padx=16)
+        # 双列紧凑复选框网格，大幅降低窗口高度以适配高分屏
+        chk_grid = tk.Frame(win, bg=p["bg"])
+        chk_grid.pack(fill="x", padx=16, pady=(0, 4))
+        chk_grid.columnconfigure(0, weight=1)
+        chk_grid.columnconfigure(1, weight=1)
 
         clipboard_hint = tk.BooleanVar(master=win, value=self.cfg.get("clipboard_hint", True))
-        chk("读取剪贴板提示", clipboard_hint)
-
         global_hotkey = tk.BooleanVar(master=win, value=global_hotkey_enabled(self.cfg))
-        chk("全局快捷键唤出 (Ctrl+Alt+I)", global_hotkey, HOTKEY_SUPPORTED)
-
         auto_check_self = tk.BooleanVar(master=win, value=auto_check_self_enabled(self.cfg))
-        chk("启动时自动检测本机出口 IP", auto_check_self)
-
         auto_shrink_orb = tk.BooleanVar(master=win, value=auto_shrink_orb_enabled(self.cfg))
-        chk("失去焦点时自动缩成悬浮球", auto_shrink_orb)
-
         alert_on_risk = tk.BooleanVar(master=win, value=alert_on_risk_enabled(self.cfg))
-        chk("出口变红时发送提醒", alert_on_risk)
-
         close_to_tray = tk.BooleanVar(master=win, value=close_to_tray_enabled(self.cfg))
-        chk("点关闭按钮 (✕) 隐藏到托盘", close_to_tray, TRAY_SUPPORTED)
-
         autostart_initial = is_autostart_enabled()
         autostart_var = tk.BooleanVar(master=win, value=autostart_initial)
-        chk("开机自动启动 PureIP", autostart_var, AUTOSTART_SUPPORTED)
+
+        options = (
+            ("读取剪贴板提示", clipboard_hint, True),
+            ("全局快捷键 (Ctrl+Alt+I)", global_hotkey, HOTKEY_SUPPORTED),
+            ("启动自动检测本机 IP", auto_check_self, True),
+            ("失焦自动缩成悬浮球", auto_shrink_orb, True),
+            ("出口变红时发送提醒", alert_on_risk, True),
+            ("关闭按钮(✕)藏到托盘", close_to_tray, TRAY_SUPPORTED),
+            ("开机自动启动 PureIP", autostart_var, AUTOSTART_SUPPORTED),
+        )
+        for idx, (text, var, enabled) in enumerate(options):
+            tk.Checkbutton(
+                chk_grid, text=text, variable=var, bg=p["bg"], fg=p["fg"],
+                activebackground=p["bg"], activeforeground=p["fg"], selectcolor=p["card2"],
+                state="normal" if enabled else "disabled",
+                font=self.f_ui_s, highlightthickness=0, anchor="w",
+            ).grid(row=idx // 2, column=idx % 2, sticky="w", padx=(0, 10), pady=1)
 
         interval_row = tk.Frame(win, bg=p["bg"])
         interval_row.pack(fill="x", padx=16, pady=(6, 2))
-        tk.Label(interval_row, text="定时巡检：", bg=p["bg"], fg=p["muted"], font=self.f_ui).pack(side="left")
+        tk.Label(interval_row, text="定时巡检：", bg=p["bg"], fg=p["muted"], font=self.f_ui_s).pack(side="left")
         monitor_interval = tk.IntVar(master=win, value=monitor_interval_seconds(self.cfg))
         for label, secs in (("关闭", 0), ("1 分钟", 60), ("5 分钟", 300), ("15 分钟", 900)):
             tk.Radiobutton(
                 interval_row, text=label, variable=monitor_interval, value=secs,
                 bg=p["bg"], fg=p["fg"], activebackground=p["bg"], activeforeground=p["fg"],
-                selectcolor=p["card2"], font=self.f_ui, highlightthickness=0,
+                selectcolor=p["card2"], font=self.f_ui_s, highlightthickness=0,
             ).pack(side="left", padx=(4, 2))
 
-        notice = tk.Label(win, bg=p["bg"], font=self.f_ui, anchor="w")
-        notice.pack(fill="x", padx=16, pady=(0, 6))
+        notice = tk.Label(win, bg=p["bg"], font=self.f_ui_s, anchor="w")
+        notice.pack(fill="x", padx=16, pady=(2, 2))
 
         def save():
             new_key = entry.get().strip()
@@ -458,8 +590,6 @@ class Dialogs:
 
             run_background(self.root, win, lambda: lookup_ip("8.8.8.8", key), done)
 
-        buttons = tk.Frame(win, bg=p["bg"])
-        buttons.pack(fill="x", padx=16, pady=(0, 14))
         test = button(buttons, "测试", test_key, bg=p["card2"], fg=p["fg"], font=self.f_ui)
         test.pack(side="left")
         button(buttons, "保存", save, bg=p["accent"], fg=p["accent_fg"], font=self.f_ui_b,

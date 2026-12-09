@@ -90,7 +90,7 @@ class WindowsDesktopTests(unittest.TestCase):
         for enabled in (False, True):
             app.open_settings()
             dialog = app._dialogs["设置"]
-            toggle = self.find_widget(dialog, tk.Checkbutton, "全局快捷键唤出 (Ctrl+Alt+I)")
+            toggle = self.find_widget(dialog, tk.Checkbutton, "全局快捷键 (Ctrl+Alt+I)")
             toggle.invoke()
             self.find_widget(dialog, tk.Button, "保存").invoke()
             self.assertIs(config.load_config()["global_hotkey"], enabled)

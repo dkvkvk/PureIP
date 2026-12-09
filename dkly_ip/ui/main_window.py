@@ -10,6 +10,7 @@ from ..config import (KEY_DECRYPT_FAILED, add_history, alert_on_risk_enabled,
                       auto_check_self_enabled, auto_shrink_orb_enabled, close_to_tray_enabled,
                       global_hotkey_enabled, load_config, load_history, monitor_interval_seconds,
                       onboarding_done, save_config, save_history, theme_name)
+from ..env_check import EXTERNAL_TOOLS, check_environment, compute_risk_score
 from ..formatting import copy_text, dns_lines, format_tz_offset, summarize
 from ..status import (CONN_LABEL, STATUS_BUSY, STATUS_CLEAN, STATUS_IDLE, STATUS_RISK,
                       STATUS_WARN, assess_ip, detect_egress_change, format_bar_summary,
@@ -185,6 +186,7 @@ class App(Dialogs):
         self.actions_frame = actions
         self._foot_links = []
         for text, cmd in (
+            ("体检", self.open_diagnostics),
             ("批量", self.open_bulk),
             ("历史", self.open_history),
             ("帮助", self.open_help),
@@ -453,6 +455,8 @@ class App(Dialogs):
                        activebackground=p["accent"], activeforeground=p["accent_fg"])
         menu.add_command(label="展开面板", command=lambda: self.collapse(False))
         menu.add_command(label="立即检测本机 IP", command=self.check_self_ip)
+        menu.add_command(label="环境体检 & AI 测速",
+                         command=lambda: (self.collapse(False), self.open_diagnostics()))
         if self._egress and self._egress.get("ip"):
             menu.add_command(label="复制本机 IP (%s)" % self._egress["ip"],
                              command=lambda: self._clipboard(self._egress["ip"]))
@@ -639,7 +643,8 @@ class App(Dialogs):
         if activate:
             self.activate()
         for flag, open_dialog in (("--help-window", self.open_help), ("--bulk", self.open_bulk),
-                                  ("--history", self.open_history), ("--guide", self.open_guide)):
+                                  ("--history", self.open_history), ("--guide", self.open_guide),
+                                  ("--diag", self.open_diagnostics)):
             if flag in args:
                 open_dialog()
         if args and args[0] and not args[0].startswith("-"):
@@ -903,7 +908,11 @@ class App(Dialogs):
         self.status_strip.configure(bg=self._strip_color(level))
         self.card_badge.set_level(level)
         self.ip_label.configure(text=info.get("ip") or "—", fg=p["fg"])
-        self.verdict_label.configure(text=assessment["headline"], fg=color)
+        env = check_environment(info) if result.get("self_check") else None
+        risk = compute_risk_score(info, env)
+        self.verdict_label.configure(
+            text="%s · %d分" % (assessment["headline"], risk["score"]), fg=color
+        )
 
         change = None
         if result.get("self_check"):
@@ -1063,8 +1072,15 @@ class App(Dialogs):
             menu.add_separator()
             menu.add_command(label="在浏览器打开 (ipinfo.dkly.net)",
                              command=lambda: self._open_url(HOST + "/" + urllib.parse.quote(ip)))
+            for site_name, site_url in EXTERNAL_TOOLS:
+                menu.add_command(label="在 %s 复核" % site_name,
+                                 command=lambda u=site_url: self._open_url(u))
         else:
             menu.add_command(label="复制结果", command=self.copy_result)
+            menu.add_separator()
+            for site_name, site_url in EXTERNAL_TOOLS:
+                menu.add_command(label="打开 %s" % site_name,
+                                 command=lambda u=site_url: self._open_url(u))
         self._menu_open = True
         try:
             menu.tk_popup(event.x_root, event.y_root)
