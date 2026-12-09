@@ -226,13 +226,14 @@ class EnvCheckTests(unittest.TestCase):
                 self.assertEqual(env_check.check_dual_stack("test-key"), (status, detail))
                 self.assertEqual(fetch.call_count, 2)
 
-    def test_diagnostics_lookup_skips_transient_retries(self):
+    def test_diagnostics_lookup_uses_bounded_backup_without_retries(self):
         error = URLError(ConnectionResetError("reset"))
         with patch("urllib.request.urlopen", side_effect=error) as fetch, patch("time.sleep") as sleep:
             with self.assertRaises(api.ApiError):
                 api.lookup_ip("8.8.8.8", timeout=2)
-            fetch.assert_called_once()
-            self.assertEqual(fetch.call_args.kwargs["timeout"], 2)
+            self.assertEqual(fetch.call_count, 2)
+            self.assertTrue(all(call.kwargs["timeout"] == 2 for call in fetch.call_args_list))
+            self.assertEqual(fetch.call_args.args[0].full_url, "https://ipwho.is/8.8.8.8")
             sleep.assert_not_called()
 
     def test_dns_parses_resolv_conf_and_flags_configured_cross_region_resolver(self):
@@ -362,6 +363,7 @@ class EnvCheckTests(unittest.TestCase):
             return FakeResponse(status=204)
 
         with patch("urllib.request.urlopen", side_effect=fetch) as requests, \
+                patch.object(reputation, "get_tor_exits", return_value=frozenset()), \
                 patch.object(reputation, "check_dnsbl", return_value=reputation._dnsbl_summary(3)), \
                 patch.object(env_check, "_echo_ip", side_effect=lambda family, _: v4 if family == socket.AF_INET else v6), \
                 patch.object(env_check, "_configured_dns_servers", return_value=["223.5.5.5"]), \

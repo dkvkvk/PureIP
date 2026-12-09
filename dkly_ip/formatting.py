@@ -52,6 +52,10 @@ def copy_text(result):
     elif result["kind"] == "dns":
         text = "\n".join("%s %s" % (t, r) for t, rows in dns_lines(result["data"], 10)
                          for r in rows)
+    elif result["kind"] == "web":
+        data = result["data"]
+        text = "\n".join(["%s · %s · %d/100" % (data["host"], data["label"], data["score"]),
+                          *web_guard_lines(data)])
     else:
         info = result["data"]
         text = "\n".join([
@@ -62,6 +66,13 @@ def copy_text(result):
             info.get("tz") or "",
         ])
     return text.strip()
+
+
+def web_guard_lines(data):
+    coverage = "命中钓鱼库" if data["feed_hit"] else (
+        "已比对本地库，未命中" if data["feed_available"] else "本地库暂不可用")
+    return ["TLS：%s" % (data["tls_detail"] or "—"), "落地 IP：%s" % (data["ip_detail"] or "—"),
+            "OpenPhish：" + coverage, *(data["reasons"] or ["暂无扣分项"])]
 
 
 def format_tz_offset(seconds):

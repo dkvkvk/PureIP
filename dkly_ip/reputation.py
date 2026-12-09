@@ -16,6 +16,7 @@ from threading import Lock
 
 from .api import ApiError, UA, _ssl_context, lookup_ip
 from .concurrency import parallel
+from .threat_feeds import TOR_SOURCE, get_tor_exits, tor_match
 
 
 CLOUD_ASNS = {
@@ -159,6 +160,8 @@ def _dkly_source(info):
         return {}
     sec = _mapping(info.get("sec"))
     flags = {flag: sec.get(flag) for flag in SIGNALS}
+    if info.get("tor_official"):
+        flags["tor"] = info.get("tor_prior")
     return _source(info.get("asn"), info.get("org"), info.get("conn_type") or info.get("company_type"),
                    info.get("hostname") or info.get("reverse"), flags, cc=info.get("cc"))
 
@@ -277,14 +280,16 @@ def check_dnsbl(ip, timeout=3) -> dict:
     return _dnsbl_summary(checked, hits, skipped, answers=answers)
 
 
-def build_reputation(info, external=None, *, reverse=None, dnsbl=None) -> dict:
+def build_reputation(info, external=None, *, reverse=None, dnsbl=None, tor_official=False) -> dict:
     """合并已取得的信号。缺失字段保持未知，每个数据源至多投一票。"""
     info = _mapping(info)
     records = dict(external or {})
-    dkly = _dkly_source(info)
-    if dkly:
-        records[SOURCES[0]] = dkly
-    sources = [records[name] for name in SOURCES if name in records]
+    base = _dkly_source(info)
+    base_name = info.get("source") if info.get("source") in ("ipwho.is", "ip-api.com") else SOURCES[0]
+    if base:
+        records[base_name] = base
+    names = ("ipwho.is", *SOURCES[1:]) if base_name == "ipwho.is" else SOURCES
+    sources = [records[name] for name in names if name in records]
     hosts = [record["ptr"] for record in sources if record["ptr"]]
     if _ptr(reverse):
         hosts.append(_ptr(reverse))
@@ -319,6 +324,8 @@ def build_reputation(info, external=None, *, reverse=None, dnsbl=None) -> dict:
                 value = True
             if isinstance(value, bool):
                 votes[name] = value
+        if flag == "tor" and (tor_official or info.get("tor_official")):
+            votes[TOR_SOURCE] = True
         signals[flag] = {"hits": sum(votes.values()), "reported": len(votes),
                          "sources": [name for name, value in votes.items() if value],
                          "inferred": inferred}
@@ -336,11 +343,12 @@ def build_reputation(info, external=None, *, reverse=None, dnsbl=None) -> dict:
     return {
         "line_type": line, "line_label": LINE_LABELS[line], "provider": provider,
         "ptr": ptr_host, "ptr_type": ptr_type, "is_datacenter": datacenter, "signals": signals,
+        "tor": bool(signals["tor"]["hits"]),
         "asn": next((source["asn"] for source in sources if source["asn"]), None),
         "cc": next((source["cc"] for source in sources if source["cc"]), None),
         "abuser_score": _abuse_score(sources), "dnsbl": dnsbl or _dnsbl_summary(detail="尚未查询 DNSBL"),
         "sources_ok": len(sources), "sources_total": len(SOURCES),
-        "sources": [name for name in SOURCES if name in records],
+        "sources": [name for name in names if name in records],
     }
 
 
@@ -417,14 +425,34 @@ def lookup_reputation(info, *, use_cache=True, timeout=5) -> dict:
     ip, timeout = str(address), min(timeout, SOURCE_TIMEOUT)
     key = os.environ.get("PUREIP_IPAPI_IS_KEY", "").strip() or None
     reverse_job = partial(_reverse_host, ip) if not _ptr(info.get("hostname") or info.get("reverse")) else str
-    b, c, reverse, dnsbl = parallel([
+    b, c, reverse, dnsbl, exits = parallel([
         partial(_external_source, ip, SOURCES[1], timeout, use_cache, key),
         partial(_external_source, ip, SOURCES[2], timeout, use_cache),
         reverse_job,
         partial(check_dnsbl, ip, timeout=min(timeout, 3)),
+        get_tor_exits,
     ], timeout)
-    return build_reputation(info, {name: row for name, row in zip(SOURCES[1:], (b, c)) if row is not None},
-                            reverse=reverse, dnsbl=dnsbl or _dnsbl_summary(detail="DNSBL 检测超时"))
+    report = build_reputation(info, {name: row for name, row in zip(SOURCES[1:], (b, c)) if row is not None},
+                              reverse=reverse, dnsbl=dnsbl or _dnsbl_summary(detail="DNSBL 检测超时"),
+                              tor_official=tor_match(ip, exits or ()))
+    flags = frozenset(key for key in ("tor", "threat", "attacker", "abuser")
+                      if report["signals"][key]["hits"])
+    if report["dnsbl"]["hits"]:
+        flags |= {"dnsbl"}
+    with _CACHE_LOCK:
+        key = (ip, "web-signals", False)
+        _CACHE[key] = (time.monotonic() + CACHE_TTL, flags)
+        _CACHE.move_to_end(key)
+        if len(_CACHE) > CACHE_SIZE:
+            _CACHE.popitem(last=False)
+    return report
+
+
+def cached_web_signals(ip):
+    """只读取此前显式 IP 评估留下的风险信号。"""
+    with _CACHE_LOCK:
+        cached = _CACHE.get((ip, "web-signals", False))
+        return cached[1] if cached and cached[0] > time.monotonic() else frozenset()
 
 
 def lookup_assessment_ip(query, api_key, *, use_cache=False):

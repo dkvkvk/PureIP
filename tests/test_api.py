@@ -132,11 +132,42 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(json.loads(request.data), {"ips": ["203.0.113.15", "203.0.113.16"]})
 
     def test_keyless_bulk_stops_after_transport_failure(self):
-        self.urlopen.side_effect = [io.BytesIO(b'{"ip": "203.0.113.15"}'), URLError("offline")]
+        self.urlopen.side_effect = [io.BytesIO(b'{"ip": "203.0.113.15"}'), URLError("offline"), URLError("offline")]
         result = api.lookup_bulk(["203.0.113.15", "203.0.113.16", "203.0.113.17"])
         self.assertEqual(result[0][1]["ip"], "203.0.113.15")
         self.assertTrue(all(error and "网络不通" in error for _, _, error in result[1:]))
-        self.assertEqual(self.urlopen.call_count, 2)
+        self.assertEqual(self.urlopen.call_count, 3)
+
+    def test_keyless_falls_back_on_transient_and_http_5xx(self):
+        for error in (URLError(ConnectionResetError("reset")),
+                      HTTPError(api.HOST, 502, "bad gateway", None, io.BytesIO(b'{"error":{"code":"UPSTREAM"}}'))):
+            with self.subTest(error=error):
+                self.urlopen.reset_mock()
+                body = {"success": True, "ip": "1.1.1.1", "country_code": "AU",
+                        "connection": {"asn": 13335, "org": "Cloudflare"},
+                        "timezone": {"id": "Australia/Sydney", "abbr": "AEST", "offset": 36000}}
+                self.urlopen.side_effect = [error, io.BytesIO(json.dumps(body).encode())]
+                info = api.lookup_ip("1.1.1.1", timeout=3)
+                self.assertEqual((info["source"], info["cc"], info["asn"], info["tz_offset"]),
+                                 ("ipwho.is", "AU", 13335, 36000))
+                request = self.urlopen.call_args.args[0]
+                self.assertEqual(request.full_url, "https://ipwho.is/1.1.1.1")
+                self.assertIsNone(request.get_header("X-api-key"))
+                self.assertEqual(self.urlopen.call_args.kwargs["timeout"], 3)
+
+    def test_keyless_never_uses_unmatched_backup_response(self):
+        self.urlopen.side_effect = [URLError("offline"), io.BytesIO(b'{"success":true,"ip":"8.8.8.8"}')]
+        with self.assertRaises(api.ApiError) as raised:
+            api.lookup_ip("1.1.1.1")
+        self.assertEqual(raised.exception.code, "NETWORK")
+
+    def test_batch_http_429_skips_network_until_retry(self):
+        with patch.object(api, "_batch_retry_at", 0.0):
+            self.urlopen.side_effect = HTTPError(api.KEYLESS_BATCH_URL, 429, "rate limit",
+                                                 {"X-Ttl": "15"}, io.BytesIO(b"{}"))
+            self.assertEqual(api.lookup_keyless_batch(["1.1.1.1"]), {})
+            self.assertEqual(api.lookup_keyless_batch(["8.8.8.8"]), {})
+            self.urlopen.assert_called_once()
 
     def test_retries_on_transient_ssl_eof(self):
         import ssl

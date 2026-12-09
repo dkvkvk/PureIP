@@ -3,6 +3,7 @@
 from typing import Optional
 
 from .reputation import build_reputation
+from .threat_feeds import TOR_SOURCE
 
 
 STATUS_IDLE = "idle"
@@ -76,7 +77,8 @@ def compute_risk_score(info, env=None, reputation=None, probes=()) -> dict:
     hits = {key: item["hits"] for key, item in rep["signals"].items()}
     anonymity = []
     if hits["tor"]:
-        anonymity.append(("命中 Tor", 50))
+        tor_label = "命中 Tor（%s）" % TOR_SOURCE if TOR_SOURCE in rep["signals"]["tor"]["sources"] else "命中 Tor"
+        anonymity.append((tor_label, 50))
     if hits["proxy"]:
         anonymity.append(("命中代理（%d 源）" % hits["proxy"], 35 if hits["proxy"] > 1 else 20))
     if hits["vpn"]:

@@ -4,8 +4,9 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import ipaddress
 
-from .api import ApiError, BULK_LIMIT, lookup_bulk, lookup_ip
+from .api import ApiError, BULK_LIMIT, lookup_bulk, lookup_ip, lookup_keyless_batch
 from .status import STATUS_CLEAN, STATUS_RISK, STATUS_WARN, compute_risk_score
+from .threat_feeds import get_tor_exits, mark_tor, tor_match
 from .validate import _IP_TOKEN, is_ip
 
 SCAN_LIMIT = 100
@@ -162,15 +163,7 @@ def filter_scan_entries(entries, mode="all"):
     return list(entries)
 
 
-def scan_ips_batch(queries, api_key=None, *, counts=None, progress_cb=None,
-                   cancel_event=None, max_workers=4) -> dict:
-    """大批量并发扫描 IP 风险（最多 SCAN_LIMIT 个唯一 IP），支持进度回调与中止。"""
-    ips = list(dict.fromkeys(q.strip() for q in queries if q and q.strip()))
-    if not ips:
-        raise ApiError("没有可扫描的 IP", "NO_IPS")
-    if len(ips) > SCAN_LIMIT:
-        raise ApiError("单次最多扫描 %d 个唯一 IP（当前 %d 个）" % (SCAN_LIMIT, len(ips)), "TOO_MANY")
-
+def _scan_ips(ips, api_key, counts, progress_cb, cancel_event, max_workers, tor_future):
     hit_counts = counts or {}
     total = len(ips)
     results = {}
@@ -210,6 +203,20 @@ def scan_ips_batch(queries, api_key=None, *, counts=None, progress_cb=None,
             done += len(chunk)
             report()
     elif valid:
+        if cancel_event is not None and cancel_event.is_set():
+            cancelled = True
+            batch = {}
+        else:
+            try:
+                batch = lookup_keyless_batch(valid)
+            except ApiError:
+                batch = {}
+        for ip, info in batch.items():
+            results[ip] = (ip, info, None)
+        if batch:
+            done += len(batch)
+            report()
+        valid = [ip for ip in valid if ip not in batch]
         workers = max(1, min(max_workers, len(valid)))
         pool = ThreadPoolExecutor(max_workers=workers)
         try:
@@ -218,7 +225,7 @@ def scan_ips_batch(queries, api_key=None, *, counts=None, progress_cb=None,
                 if cancel_event is not None and cancel_event.is_set():
                     cancelled = True
                     break
-                future_map[pool.submit(lookup_ip, ip, None, use_cache=True)] = ip
+                future_map[pool.submit(lookup_ip, ip, None, use_cache=True, timeout=5)] = ip
             for future in as_completed(future_map):
                 ip = future_map[future]
                 try:
@@ -238,11 +245,20 @@ def scan_ips_batch(queries, api_key=None, *, counts=None, progress_cb=None,
         finally:
             pool.shutdown(wait=False)
 
+    if cancel_event is not None and cancel_event.is_set():
+        cancelled = True
+    try:
+        exits = tor_future.result(timeout=4.1) if tor_future and not cancelled else frozenset()
+    except TimeoutError:
+        exits = frozenset()
     entries = []
     for ip in ips:
         if ip not in results:
             continue
         _, info, error = results[ip]
+        if tor_match(ip, exits):
+            info = mark_tor(info or {"ip": ip, "source": "public"})
+            error = None
         entries.append(_build_entry(ip, info, error, int(hit_counts.get(ip, 1))))
 
     entries = sort_scan_entries(entries)
@@ -252,3 +268,22 @@ def scan_ips_batch(queries, api_key=None, *, counts=None, progress_cb=None,
         "cancelled": cancelled,
         "total_requested": total,
     }
+
+
+def scan_ips_batch(queries, api_key=None, *, counts=None, progress_cb=None,
+                   cancel_event=None, max_workers=4) -> dict:
+    """查询最多 100 个 IP，并行刷新本地 Tor 库并合并结果。"""
+    ips = list(dict.fromkeys(q.strip() for q in queries if q and q.strip()))
+    if not ips:
+        raise ApiError("没有可扫描的 IP", "NO_IPS")
+    if len(ips) > SCAN_LIMIT:
+        raise ApiError("单次最多扫描 %d 个唯一 IP（当前 %d 个）" % (SCAN_LIMIT, len(ips)), "TOO_MANY")
+    if (cancel_event is not None and cancel_event.is_set()) or not any(map(is_ip, ips)):
+        return _scan_ips(ips, api_key, counts, progress_cb, cancel_event, max_workers, None)
+    pool = ThreadPoolExecutor(max_workers=1)
+    future = pool.submit(get_tor_exits)
+    try:
+        return _scan_ips(ips, api_key, counts, progress_cb, cancel_event, max_workers, future)
+    finally:
+        future.cancel()
+        pool.shutdown(wait=False)

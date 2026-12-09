@@ -1,22 +1,25 @@
 import threading
+import time
 import tkinter as tk
 import urllib.parse
 from collections import deque
-from queue import Empty
+from queue import Empty, Queue
 from tkinter import messagebox
 
 from ..api import ApiError, HOST, lookup_dns
 from ..config import (KEY_DECRYPT_FAILED, add_history, alert_on_risk_enabled,
                       auto_check_self_enabled, auto_shrink_orb_enabled, close_to_tray_enabled,
                       global_hotkey_enabled, load_config, load_history, monitor_interval_seconds,
-                      onboarding_done, save_config, save_history, theme_name)
+                      onboarding_done, save_config, save_history, theme_name, web_guard_enabled)
 from ..env_check import check_environment
-from ..formatting import clip, copy_text, dns_lines, format_tz_offset, summarize
+from ..formatting import clip, copy_text, dns_lines, format_tz_offset, summarize, web_guard_lines
 from ..reputation import build_reputation, lookup_assessment_ip, lookup_reputation
 from ..status import (STATUS_BUSY, STATUS_CLEAN, STATUS_IDLE, STATUS_RISK,
                       STATUS_WARN, assess_ip, detect_egress_change, format_bar_summary,
                       format_tray_tooltip)
 from ..validate import clipboard_candidate, is_ip, looks_like_host
+from ..web_guard import analyze_url, is_whitelisted, whitelist_domains
+from ..win_browser_monitor import BrowserMonitor, SUPPORTED as BROWSER_SUPPORTED
 from ..win_hotkey import SUPPORTED as HOTKEY_SUPPORTED, GlobalHotkey
 from ..win_tray import SUPPORTED as TRAY_SUPPORTED, SystemTray
 from .dialogs import Dialogs
@@ -50,6 +53,11 @@ class App(Dialogs):
         self._hotkey_poll = None
         self._tray = SystemTray()
         self._tray_poll = None
+        self._web_events = Queue(maxsize=32)
+        self._web_monitor = BrowserMonitor(self._web_events.put_nowait)
+        self._web_poll = None
+        self._web_recent = deque(maxlen=60)
+        self._web_last_alert = None
         self._monitor_job = None
         self._egress = None
         self._showing_self = False
@@ -91,6 +99,7 @@ class App(Dialogs):
         root.protocol("WM_DELETE_WINDOW", self.quit)
         self.entry.focus_set()
         self._update_global_hotkey()
+        self._update_web_guard()
         self._schedule_monitor()
         self.root.after_idle(self._sync_window_shape)
 
@@ -288,7 +297,7 @@ class App(Dialogs):
                                       font=self.f_ui_s, padx=7, pady=1, anchor="w")
         self.verdict_label.pack(side="left")
 
-        self.sub_label = tk.Label(head_text, text="输入 IP 或域名回车，或点「本机」检测出口",
+        self.sub_label = tk.Label(head_text, text="输入 IP、域名或网址回车，或点「本机」",
                                   bg=p["card"], fg=p["dim"], font=self.f_tiny, anchor="w")
         self.sub_label.pack(fill="x", pady=(3, 0))
 
@@ -476,6 +485,12 @@ class App(Dialogs):
                              command=lambda: self._clipboard(self._egress["ip"]))
         menu.add_command(label="切换配色 (%s)" % p["name"], command=self.cycle_theme)
         menu.add_command(label="新手引导", command=lambda: (self.collapse(False), self.open_guide()))
+        menu.add_command(label="网页护盾状态", command=lambda: (self.collapse(False), self.open_web_guard()))
+        if BROWSER_SUPPORTED:
+            action = "暂停" if web_guard_enabled(self.cfg) else "开启"
+            menu.add_command(label="网页护盾：" + action, command=self.toggle_web_guard)
+        if self._web_last_alert:
+            menu.add_command(label="信任上次预警域名", command=self.trust_web_guard_host)
         menu.add_separator()
         menu.add_command(label="退出", command=self.quit)
         self._menu_open = True
@@ -510,6 +525,13 @@ class App(Dialogs):
             elif action == "guide":
                 self.activate()
                 self.open_guide()
+            elif action == "web_guard":
+                self.activate()
+                self.open_web_guard()
+            elif action == "web_toggle":
+                self.toggle_web_guard()
+            elif action == "web_trust":
+                self.trust_web_guard_host()
             elif action == "quit":
                 self.quit()
                 return
@@ -639,6 +661,10 @@ class App(Dialogs):
         self._cancel_auto_shrink()
         self.stop_monitor()
         self.stop_global_hotkey()
+        self._web_monitor.close()
+        if self._web_poll is not None:
+            self.root.after_cancel(self._web_poll)
+            self._web_poll = None
         self.stop_tray()
         if not self._save_geometry():
             messagebox.showerror("配置保存失败", "本次窗口设置未能保存。", parent=self.root)
@@ -887,6 +913,7 @@ class App(Dialogs):
             self._query_text.set(query)
         key = self.cfg.get("api_key") or None
         is_self = (query == "")
+        is_web = query.lower().startswith(("http://", "https://"))
         self.busy = True
         self.set_status("正在检测本机出口…" if is_self else "查询中…", self.palette["accent"])
         self.card_badge.set_level(STATUS_BUSY)
@@ -895,6 +922,8 @@ class App(Dialogs):
             self.bar_badge.set_level(STATUS_BUSY)
 
         def work():
+            if is_web:
+                return {"kind": "web", "query": "", "data": analyze_url(query), "self_check": False}
             if query and not is_ip(query) and looks_like_host(query):
                 data = lookup_dns(query, key, use_cache=True)
                 return {"kind": "dns", "query": query, "data": data, "self_check": False}
@@ -904,11 +933,16 @@ class App(Dialogs):
         def done(result, error):
             if error is not None:
                 code = error.code if isinstance(error, ApiError) else "UNKNOWN"
-                result = {"kind": "error", "query": query, "error": str(error), "code": code,
+                result = {"kind": "error", "query": "网址检测" if is_web else query,
+                          "error": "网址检测未完成" if is_web else str(error), "code": code,
                           "self_check": is_self}
             elif result["kind"] == "ip" and is_self:
                 result["data"] = self._reuse_egress_info(result["data"])
             self._render(result)
+            if result["kind"] == "web" and not result["data"]["skipped"]:
+                data = result["data"]
+                row = {field: data[field] for field in ("host", "level", "score", "label")}
+                self._web_recent.appendleft(dict(row, time=time.time(), alert=False))
             if result["kind"] == "ip":
                 self._enrich_ip(result["data"], use_cache=not is_self)
             self._run_next_launch_query()
@@ -948,10 +982,12 @@ class App(Dialogs):
 
         if result["kind"] == "dns":
             self._render_dns(result)
+        elif result["kind"] == "web":
+            self._render_web(result["data"])
         else:
             self._render_ip(result)
         q = (result.get("query") or "").strip()
-        if q:
+        if q and result["kind"] != "web" and q != "网址检测":
             self._save_history(add_history(self.history, q, result["kind"], summarize(result)))
 
     def _set_mode_dns(self, is_dns):
@@ -1090,6 +1126,76 @@ class App(Dialogs):
         self.set_status("DNS 记录 %d 条 · %s" % (
             total, "带 key" if self.cfg.get("api_key") else "免 key"), p["green_fg"])
 
+    def _render_web(self, data):
+        self._set_mode_dns(True)
+        level = data["level"]
+        color = self._level_color(level)
+        self.card_badge.set_level(level)
+        self.status_strip.configure(bg=self._strip_color(level))
+        self.ip_label.configure(text=clip(data["host"], 34) or "网址检测", fg=color)
+        self.verdict_label.configure(text="%s · %d分" % (data["headline"], data["score"]),
+                                    bg=self.palette["card2"], fg=color)
+        self.risk_fill.configure(bg=self._strip_color(level))
+        self.risk_fill.place(relx=0, rely=0, relwidth=max(0.04, data["score"] / 100), relheight=1)
+        self.sub_label.configure(text="网页护盾 · " + (data["scheme"].upper() or "手动检测"))
+        self._set_dns_text("\n".join(web_guard_lines(data)))
+        self.set_status("网页检测 · " + data["label"], color)
+
+    def _update_web_guard(self):
+        enabled = BROWSER_SUPPORTED and web_guard_enabled(self.cfg)
+        self._web_monitor.configure(enabled, self.cfg.get("web_guard_whitelist", ()))
+        self._tray.set_web_guard_state(enabled, bool(self._web_last_alert))
+        if enabled and self._web_poll is None:
+            self._web_poll = self.root.after(200, self._poll_web_guard)
+        if not enabled and self._web_poll is not None:
+            self.root.after_cancel(self._web_poll)
+            self._web_poll = None
+        if not enabled:
+            while True:
+                try:
+                    self._web_events.get_nowait()
+                except Empty:
+                    break
+
+    def _poll_web_guard(self):
+        self._web_poll = self.root.after(200, self._poll_web_guard)
+        while True:
+            try:
+                row = self._web_events.get_nowait()
+            except Empty:
+                break
+            if is_whitelisted(row["host"], self.cfg.get("web_guard_whitelist", ())):
+                continue
+            self._web_recent.appendleft(row)
+            if row["alert"]:
+                self._web_last_alert = row["host"]
+                self._tray.set_web_guard_state(True, True)
+                message = "%s · %s · %d分" % (row["label"], row["host"], row["score"])
+                self._tray.notify("PureIP 网页护盾", message, level=row["level"])
+                self.set_status("网页护盾 · " + message, self._level_color(row["level"]))
+
+    def toggle_web_guard(self):
+        if not BROWSER_SUPPORTED:
+            return
+        enabled = not web_guard_enabled(self.cfg)
+        if self._save_config(dict(self.cfg, web_guard_enabled=enabled)):
+            self._update_web_guard()
+            self.set_status("网页护盾 · " + ("已开启" if enabled else "已暂停"))
+
+    def trust_web_guard_host(self, host=None):
+        host = host or self._web_last_alert
+        trusted = whitelist_domains([host])
+        if not trusted:
+            return False
+        domains = whitelist_domains(self.cfg.get("web_guard_whitelist", ())) | trusted
+        if not self._save_config(dict(self.cfg, web_guard_whitelist=sorted(domains))):
+            return False
+        if is_whitelisted(self._web_last_alert, domains):
+            self._web_last_alert = None
+        self._update_web_guard()
+        self.set_status("网页护盾 · 已信任 " + host)
+        return True
+
     def _set_dns_text(self, text):
         box = self.dns_box
         box.configure(state="normal")
@@ -1148,6 +1254,9 @@ class App(Dialogs):
                              command=lambda: self._open_url(HOST + "/" + urllib.parse.quote(ip)))
         else:
             menu.add_command(label="复制结果", command=self.copy_result)
+            if result and result.get("kind") == "web" and result["data"]["host"]:
+                menu.add_command(label="信任网页域名",
+                                 command=lambda: self.trust_web_guard_host(result["data"]["host"]))
             menu.add_separator()
             menu.add_command(label="打开环境体检", command=self.open_diagnostics)
         self._menu_open = True
@@ -1174,4 +1283,4 @@ class App(Dialogs):
         elif self.cfg.get("api_key"):
             self.set_status("就绪 · 已配置 API key", p["green_fg"])
         else:
-            self.set_status("就绪 · 免 key 模式", p["dim"])
+            self.set_status("就绪 · 免 Key 模式", p["dim"])

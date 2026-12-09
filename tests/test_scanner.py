@@ -1,7 +1,10 @@
+import io
+import json
 import threading
 import unittest
 from unittest.mock import patch
 
+from dkly_ip import api
 from dkly_ip.api import ApiError
 from dkly_ip.scanner import (
     SCAN_LIMIT,
@@ -31,6 +34,18 @@ def _fake_info(ip, *, cc="US", city="New York", asn=7922, org="Comcast Cable",
 
 
 class ScannerTests(unittest.TestCase):
+    def setUp(self):
+        api.clear_cache()
+        self.addCleanup(api.clear_cache)
+        batch_limit = patch.object(api, "_batch_retry_at", 0.0)
+        batch_limit.start()
+        self.addCleanup(batch_limit.stop)
+        tor = patch("dkly_ip.scanner.get_tor_exits", return_value=frozenset())
+        tor.start()
+        self.addCleanup(tor.stop)
+        network = patch("urllib.request.urlopen", side_effect=AssertionError("Test must mock networking"))
+        network.start()
+        self.addCleanup(network.stop)
     def test_extract_ips_with_counts_frequency_and_local_filter(self):
         log = (
             "127.0.0.1 - GET /health\n"
@@ -68,13 +83,14 @@ class ScannerTests(unittest.TestCase):
                                         conn_type="hosting", sec={"tor": True, "hosting": True}),
         }
 
-        def fake_lookup(ip, api_key=None, use_cache=False):
+        def fake_lookup(ip, api_key=None, use_cache=False, timeout=None):
             if ip == "1.2.3.4":
                 raise ApiError("查询超时", "TIMEOUT")
             return fixture[ip]
 
         progress = []
-        with patch("dkly_ip.scanner.lookup_ip", side_effect=fake_lookup):
+        with patch("dkly_ip.scanner.lookup_ip", side_effect=fake_lookup), \
+                patch("dkly_ip.scanner.lookup_keyless_batch", side_effect=ApiError("限流", "HTTP_429")):
             res = scan_ips_batch(
                 ["73.162.0.1", "52.198.73.11", "185.220.101.1", "1.2.3.4"],
                 counts={"185.220.101.1": 12, "52.198.73.11": 4, "73.162.0.1": 1, "1.2.3.4": 2},
@@ -95,6 +111,46 @@ class ScannerTests(unittest.TestCase):
         self.assertEqual(len(filter_scan_entries(res["entries"], "risk")), 1)
         self.assertEqual(len(filter_scan_entries(res["entries"], "warn_risk")), 2)
         self.assertEqual(len(filter_scan_entries(res["entries"], "clean")), 1)
+
+    def test_keyless_sends_one_post_for_100_and_reuses_cached_rows(self):
+        ips = ["8.8.8.%d" % i for i in range(1, 101)]
+        rows = [{"query": ip, "status": "success", "country": "United States", "countryCode": "US",
+                 "regionName": "Example", "city": "Example City", "timezone": "America/New_York",
+                 "as": "AS16509 Amazon", "org": "Amazon", "hosting": True, "proxy": False} for ip in ips]
+        with patch("urllib.request.urlopen", return_value=io.BytesIO(json.dumps(rows).encode())) as fetch:
+            first = scan_ips_batch(ips)
+            second = scan_ips_batch(ips)
+        self.assertEqual(first, second)
+        fetch.assert_called_once()
+        request = fetch.call_args.args[0]
+        self.assertEqual(request.full_url, api.KEYLESS_BATCH_URL)
+        self.assertEqual(request.get_method(), "POST")
+        self.assertEqual(json.loads(request.data), ips)
+        info = first["entries"][0]["info"]
+        self.assertEqual((info["cc"], info["region"], info["city"], info["tz"], info["asn"]),
+                         ("US", "Example", "Example City", "America/New_York", 16509))
+        self.assertTrue(info["sec"]["hosting"])
+
+    def test_batch_helper_chunks_and_omits_failed_or_wrong_rows(self):
+        ips = ["8.8.8.%d" % i for i in range(1, 103)]
+        def respond(req, **kwargs):
+            chunk = json.loads(req.data)
+            return io.BytesIO(json.dumps([{"status": "success", "query": i} for i in chunk]
+                                         + [{"status": "success", "query": "9.9.9.9"}]).encode())
+        with patch("urllib.request.urlopen", side_effect=respond) as net:
+            self.assertEqual(set(api.lookup_keyless_batch(ips)), set(ips))
+        self.assertEqual([len(json.loads(call.args[0].data)) for call in net.call_args_list], [100, 2])
+
+    def test_partial_batch_only_retries_missing_and_applies_tor_feed(self):
+        with patch("dkly_ip.scanner.lookup_keyless_batch", return_value={"8.8.8.8": _fake_info("8.8.8.8")}), \
+                patch("dkly_ip.scanner.lookup_ip", side_effect=ApiError("离线", "NETWORK")) as fallback, \
+                patch("dkly_ip.scanner.get_tor_exits", return_value=frozenset(("185.220.101.1",))):
+            result = scan_ips_batch(["8.8.8.8", "185.220.101.1"])
+        fallback.assert_called_once_with("185.220.101.1", None, use_cache=True, timeout=5)
+        tor = result["entries"][0]
+        self.assertTrue(tor["info"]["sec"]["tor"])
+        self.assertEqual(tor["level"], STATUS_RISK)
+        self.assertTrue(any("Tor官方出口库" in item for item in tor["reasons"]))
 
     def test_scan_ips_batch_keyed_chunks_and_cancel(self):
         ips = ["203.0.113.%d" % i for i in range(1, 13)]

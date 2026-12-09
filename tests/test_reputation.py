@@ -32,10 +32,22 @@ class ReputationTests(unittest.TestCase):
         self.isolate(patch.dict(os.environ, {"PUREIP_IPAPI_IS_KEY": ""}))
         self.isolate(patch.object(reputation, "_CACHE", reputation.OrderedDict()))
         self.isolate(patch.object(reputation, "_RATE_LIMITS", {}))
+        self.isolate(patch.object(reputation, "get_tor_exits", return_value=frozenset()))
 
     def isolate(self, patcher):
         patcher.start()
         self.addCleanup(patcher.stop)
+
+    def test_official_tor_feed_adds_independent_vote_and_local_web_evidence(self):
+        info = dict(AWS, hostname="known.example.net", sec={"tor": False})
+        with patch.object(reputation, "get_tor_exits", return_value=frozenset((AWS["ip"],))), \
+                patch.object(reputation, "_external_source", return_value=None), \
+                patch.object(reputation, "check_dnsbl", return_value=reputation._dnsbl_summary()):
+            report = reputation.lookup_reputation(info)
+        self.assertTrue(report["tor"])
+        self.assertEqual(report["signals"]["tor"]["sources"], ["Tor官方出口库"])
+        self.assertEqual(report["sources_ok"], 1)
+        self.assertEqual(reputation.cached_web_signals(AWS["ip"]), {"tor"})
 
     def test_aws_and_other_cloud_asns_override_negative_dkly(self):
         for asn in (16509, 14618, 15169, 396982, 8075, 13335, 14061, 20473, 63949, 24940,

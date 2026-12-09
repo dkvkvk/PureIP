@@ -18,6 +18,9 @@ from dkly_ip.ui.main_window import App
 @unittest.skipUnless(sys.platform == "win32", "需要真实 Windows 桌面")
 class WindowsDesktopTests(unittest.TestCase):
     def setUp(self):
+        guard = patch("dkly_ip.ui.main_window.BrowserMonitor.configure")
+        guard.start()
+        self.addCleanup(guard.stop)
         profile = tempfile.TemporaryDirectory()
         self.addCleanup(profile.cleanup)
         env = patch.dict(os.environ, {"APPDATA": profile.name})
@@ -207,4 +210,48 @@ class WindowsDesktopTests(unittest.TestCase):
         with patch.object(app, "_clipboard") as clipboard:
             copy.invoke()
         self.assertIn("DNSBL：命中 2/5", clipboard.call_args.args[0])
+        app.quit()
+
+    def test_manual_web_check_and_tray_whitelist_are_local(self):
+        config.save_config({"global_hotkey": False, "auto_check_self": False, "onboarding_done": True})
+        app = self.start_app()
+        fixture = {"host": "sample.example", "level": "warn", "label": "可疑网页",
+                   "headline": "可疑网页", "score": 35, "scheme": "https", "tls_detail": "测试证书",
+                   "ip_detail": "测试地址", "reasons": ["测试原因"], "feed_hit": False,
+                   "feed_available": True, "skipped": False}
+        with patch("dkly_ip.ui.main_window.analyze_url", return_value=fixture) as analyze:
+            url = "https://sample.example/path?not-for-history=1"
+            app._query_text.set(url)
+            app.run_query()
+            deadline = time.monotonic() + 2
+            while app.busy and time.monotonic() < deadline:
+                app.root.update()
+                time.sleep(0.02)
+            analyze.assert_called_once_with(url)
+        self.assertEqual(app.last_result["kind"], "web")
+        self.assertEqual(app.card_badge.level, "warn")
+        self.assertIn("测试证书", app.dns_box.get("1.0", "end"))
+        self.assertEqual(config.load_history(), [])
+        self.assertEqual(app._web_recent[0]["host"], "sample.example")
+        self.assertNotIn("not-for-history", str(app._web_recent))
+
+        with patch.object(app._tray, "notify") as notify:
+            app._web_events.put({"host": "alert.example", "level": "risk", "label": "高危网页",
+                                 "score": 100, "alert": True, "time": time.time()})
+            deadline = time.monotonic() + 2
+            while not notify.called and time.monotonic() < deadline:
+                app.root.update()
+                time.sleep(0.02)
+            notify.assert_called_once()
+        self.assertEqual(app._web_last_alert, "alert.example")
+        self.assertTrue(app.trust_web_guard_host())
+        self.assertEqual(config.load_config()["web_guard_whitelist"], ["alert.example"])
+        self.assertIsNone(app._web_last_alert)
+
+        app.open_settings()
+        settings = app._dialogs["设置"]
+        self.find_widget(settings, tk.Checkbutton, "全浏览器网页安全护盾").invoke()
+        self.find_widget(settings, tk.Button, "保存").invoke()
+        self.assertIs(config.load_config()["web_guard_enabled"], False)
+        self.assertIsNone(app._web_poll)
         app.quit()

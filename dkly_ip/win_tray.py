@@ -52,6 +52,9 @@ MENU_CHECK = 1002
 MENU_COPY = 1003
 MENU_GUIDE = 1004
 MENU_QUIT = 1005
+MENU_WEB_GUARD = 1006
+MENU_WEB_TOGGLE = 1007
+MENU_WEB_TRUST = 1008
 
 MENU_ACTIONS = {
     MENU_SHOW: "show",
@@ -59,6 +62,9 @@ MENU_ACTIONS = {
     MENU_COPY: "copy_self",
     MENU_GUIDE: "guide",
     MENU_QUIT: "quit",
+    MENU_WEB_GUARD: "web_guard",
+    MENU_WEB_TOGGLE: "web_toggle",
+    MENU_WEB_TRUST: "web_trust",
 }
 
 
@@ -217,6 +223,7 @@ class SystemTray:
         self._started = False
         self._level = None
         self._tooltip = "PureIP"
+        self._web_guard_state = (True, False)
         self._icons = {}
         self._owned_icons = []
         self._taskbar_created = 0
@@ -256,6 +263,9 @@ class SystemTray:
         self._pending.put(("notify", (title or "PureIP")[:63],
                            (message or "")[:255], level))
         self._wake()
+
+    def set_web_guard_state(self, enabled, can_trust):
+        self._web_guard_state = (enabled, can_trust)
 
     def stop(self):
         thread = self._thread
@@ -344,6 +354,12 @@ class SystemTray:
             api.append_menu(menu, MF_STRING, MENU_CHECK, "立即检测本机 IP")
             api.append_menu(menu, MF_STRING, MENU_COPY, "复制本机 IP")
             api.append_menu(menu, MF_STRING, MENU_GUIDE, "新手引导")
+            enabled, can_trust = self._web_guard_state
+            api.append_menu(menu, MF_SEPARATOR, 0, None)
+            api.append_menu(menu, MF_STRING, MENU_WEB_GUARD, "网页护盾状态")
+            api.append_menu(menu, MF_STRING, MENU_WEB_TOGGLE, "网页护盾：%s" % ("暂停" if enabled else "开启"))
+            if can_trust:
+                api.append_menu(menu, MF_STRING, MENU_WEB_TRUST, "信任上次预警域名")
             api.append_menu(menu, MF_SEPARATOR, 0, None)
             api.append_menu(menu, MF_STRING, MENU_QUIT, "退出")
             pt = _Point()

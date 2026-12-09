@@ -8,7 +8,7 @@ from ..api import ApiError, clear_cache, lookup_ip
 from ..autostart import SUPPORTED as AUTOSTART_SUPPORTED, is_autostart_enabled, set_autostart
 from ..config import (KEY_DECRYPT_FAILED, add_history, alert_on_risk_enabled,
                       auto_check_self_enabled, auto_shrink_orb_enabled, close_to_tray_enabled,
-                      filter_history, global_hotkey_enabled, monitor_interval_seconds)
+                      filter_history, global_hotkey_enabled, monitor_interval_seconds, web_guard_enabled)
 from ..env_check import PROBE_SERVICES, check_environment, compute_risk_score, run_full_diagnostics
 from ..export import BLOCKLIST_FORMATS, export_blocklist, scan_rows_to_csv
 from ..formatting import clip
@@ -17,6 +17,8 @@ from ..scanner import (SCAN_LIMIT, extract_ips_with_counts, filter_scan_entries,
                        is_local_ip, scan_ips_batch)
 from ..status import STATUS_CLEAN, STATUS_RISK, STATUS_WARN
 from ..validate import parse_bulk_input
+from ..web_guard import whitelist_domains
+from ..win_browser_monitor import SUPPORTED as BROWSER_SUPPORTED
 from ..win_hotkey import SUPPORTED as HOTKEY_SUPPORTED
 from ..win_tray import SUPPORTED as TRAY_SUPPORTED
 from .geometry import screen_bounds
@@ -387,8 +389,9 @@ class Dialogs:
 
         tk.Label(
             win,
-            text="粘贴 Nginx / SSH / 防火墙日志或 IP 列表（单次最多 %d 个唯一 IP），双击结果行可在主窗深度复核" % SCAN_LIMIT,
+            text="粘贴日志或 IP 列表。免 Key 支持 %d IP 一次批量查询及官方 Tor 库，双击结果可深度复核。" % SCAN_LIMIT,
             bg=p["bg"], fg=p["dim"], font=self.f_tiny, anchor="w",
+            justify="left", wraplength=max(160, width - 40),
         ).pack(fill="x", padx=16, pady=(0, 6))
 
         entry = tk.Text(win, bg=p["card2"], fg=p["fg"], insertbackground=p["accent"], relief="flat",
@@ -916,6 +919,8 @@ class Dialogs:
             "· 结果区右键：复制 IP / 复制位置 / 浏览器打开\n\n"
             "【入站日志风险扫描 / 历史】\n"
             "· 点底部「扫描」：支持导入 .log/.txt/.csv/.json 日志或粘贴文本，自动提取公网 IP 并统计频次（单次最多 100 个）\n"
+            "· 免 Key 支持多源风险评分、官方 Tor 库与 100 IP 极速批量扫描。免费 dklyIPdatabase Key 可补充更多威胁与滥用细分标签\n"
+            "· 输入完整 HTTP 或 HTTPS 网址可手动检测。Windows 可在托盘或悬浮球右键查看、暂停网页护盾或信任域名\n"
             "· 扫描结果按风险分与出现频次自动排序，支持按高风险/注意/纯净筛选，双击任意 IP 可在主窗深度复核\n"
             "· 支持导出含风险分的 CSV，以及一键生成 Nginx deny / iptables / Windows netsh / 纯 IP 封禁规则\n"
             "· 点底部「历史」：最近 50 条查询，支持按查询内容或摘要实时搜索\n\n"
@@ -935,6 +940,65 @@ class Dialogs:
         text.insert("1.0", help_text)
         text.configure(state="disabled")
 
+    def open_web_guard(self):
+        left, top, right, bottom = screen_bounds(self.root)
+        size = (min(520, right - left - 16), min(370, bottom - top - 24))
+        win = self._make_dialog("网页护盾", size, (18, 20))
+        if win is None:
+            return
+        p = self.palette
+        foot = tk.Frame(win, bg=p["bg"])
+        foot.pack(side="bottom", fill="x", padx=12, pady=10)
+        status = tk.Label(win, bg=p["bg"], fg=p["fg"], font=self.f_ui_b, anchor="w")
+        status.pack(fill="x", padx=12, pady=(12, 2))
+        tk.Label(win, text="最近检测只在本次运行中保留域名。手动检测可在主窗口输入完整网址。",
+                 bg=p["bg"], fg=p["muted"], justify="left", anchor="w", wraplength=size[0] - 26,
+                 font=self.f_ui_s).pack(fill="x", padx=12, pady=(0, 5))
+        area = tk.Frame(win, bg=p["card"])
+        area.pack(fill="both", expand=True, padx=12, pady=4)
+        scrollbar = tk.Scrollbar(area, orient="vertical")
+        scrollbar.pack(side="right", fill="y")
+        rows = tk.Listbox(area, bg=p["card"], fg=p["fg"], selectbackground=p["accent"],
+                          selectforeground=p["accent_fg"], relief="flat", font=self.f_ui_s,
+                          yscrollcommand=scrollbar.set, exportselection=False)
+        rows.pack(side="left", fill="both", expand=True)
+        scrollbar.configure(command=rows.yview)
+        recent = []
+
+        def refresh():
+            enabled = web_guard_enabled(self.cfg)
+            state = ("已开启" if self._web_monitor.active else "暂不可用") if enabled else "已暂停"
+            status.configure(text="网页护盾 · " + (state if BROWSER_SUPPORTED else "当前平台仅支持手动检测"))
+            toggle.configure(text="暂停" if enabled else "开启")
+            recent[:] = list(self._web_recent)
+            rows.delete(0, "end")
+            for idx, row in enumerate(recent):
+                stamp = datetime.fromtimestamp(row["time"]).strftime("%H:%M:%S")
+                rows.insert("end", "%s  %s  %d/100  %s" % (stamp, row["label"], row["score"], row["host"]))
+                rows.itemconfigure(idx, fg={"risk": p["red"], "warn": p["warn_fg"]}.get(row["level"], p["fg"]))
+            names = sorted(whitelist_domains(self.cfg.get("web_guard_whitelist", ())))
+            count.configure(text="白名单 %d 个域名" % len(names))
+
+        def change():
+            self.toggle_web_guard()
+            refresh()
+
+        def trust():
+            picked = rows.curselection()
+            if picked and self.trust_web_guard_host(recent[picked[0]]["host"]):
+                refresh()
+
+        toggle = button(foot, "暂停", change, bg=p["card2"], fg=p["fg"], font=self.f_ui_s)
+        toggle.pack(side="left")
+        if not BROWSER_SUPPORTED:
+            toggle.configure(state="disabled")
+        button(foot, "刷新", refresh, bg=p["card2"], fg=p["fg"], font=self.f_ui_s).pack(side="left", padx=4)
+        button(foot, "信任选中域名", trust, bg=p["accent"], fg=p["accent_fg"],
+               font=self.f_ui_s).pack(side="right")
+        count = tk.Label(foot, bg=p["bg"], fg=p["muted"], font=self.f_tiny)
+        count.pack(side="left")
+        refresh()
+
     def open_settings(self):
         win = self._make_dialog("设置", None, (40, 40))
         if win is None:
@@ -947,8 +1011,9 @@ class Dialogs:
 
         tk.Label(win, text="dklyIPdatabase API Key", bg=p["bg"], fg=p["fg"], font=self.f_ui_b,
                  anchor="w").pack(fill="x", padx=16, pady=(12, 2))
-        tk.Label(win, text="留空则使用免 key 端点（仅 IP 基础字段）。免费注册：ipinfo.dkly.net/dashboard/register.php",
-                 bg=p["bg"], fg=p["dim"], font=self.f_tiny, justify="left",
+        tk.Label(win, text="免 Key 支持多源评分、官方 Tor 库和 100 IP 极速批量扫描。\n"
+                           "免费 dklyIPdatabase Key 可补充威胁与滥用细分标签。",
+                 bg=p["bg"], fg=p["dim"], font=self.f_tiny, justify="left", wraplength=420,
                  anchor="w").pack(fill="x", padx=16)
 
         entry = tk.Entry(win, bg=p["card2"], fg=p["fg"], insertbackground=p["accent"], relief="flat",
@@ -972,6 +1037,7 @@ class Dialogs:
         close_to_tray = tk.BooleanVar(master=win, value=close_to_tray_enabled(self.cfg))
         autostart_initial = is_autostart_enabled()
         autostart_var = tk.BooleanVar(master=win, value=autostart_initial)
+        web_guard = tk.BooleanVar(master=win, value=web_guard_enabled(self.cfg))
 
         options = (
             ("读取剪贴板提示", clipboard_hint, True),
@@ -981,6 +1047,7 @@ class Dialogs:
             ("出口变红时发送提醒", alert_on_risk, True),
             ("关闭按钮(✕)藏到托盘", close_to_tray, TRAY_SUPPORTED),
             ("开机自动启动 PureIP", autostart_var, AUTOSTART_SUPPORTED),
+            ("全浏览器网页安全护盾", web_guard, BROWSER_SUPPORTED),
         )
         for idx, (text, var, enabled) in enumerate(options):
             tk.Checkbutton(
@@ -1017,6 +1084,7 @@ class Dialogs:
                 alert_on_risk=alert_on_risk.get(),
                 close_to_tray=close_to_tray.get(),
                 monitor_interval=monitor_interval.get(),
+                web_guard_enabled=web_guard.get(),
             )
             cfg.pop(KEY_DECRYPT_FAILED, None)
             if AUTOSTART_SUPPORTED and autostart_var.get() != autostart_initial:
@@ -1029,6 +1097,7 @@ class Dialogs:
                 self._update_mode_hint()
                 win.destroy()
                 self._update_global_hotkey()
+                self._update_web_guard()
                 self._schedule_monitor()
             else:
                 notice.configure(text="配置保存失败", fg=p["red"])

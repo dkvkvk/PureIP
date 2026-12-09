@@ -1,5 +1,7 @@
 """将免 key 与带 key 的 IP 响应转成统一格式。"""
 
+import re
+
 
 def norm_keyless(data):
     sec = data.get("security") or {}
@@ -86,3 +88,29 @@ def norm_keyed(data):
             "threat": sec.get("is_threat"),
         },
     }
+
+
+def norm_ipwhois(data):
+    connection = data.get("connection")
+    timezone = data.get("timezone")
+    connection = connection if isinstance(connection, dict) else {}
+    timezone = timezone if isinstance(timezone, dict) else {}
+    sec = data.get("security")
+    result = norm_keyless(dict(data, asn=connection.get("asn"),
+                               org=connection.get("org") or connection.get("isp"),
+                               timezone=timezone.get("id"), security=sec if isinstance(sec, dict) else {}))
+    result.update(source="ipwho.is", tz_abbr=timezone.get("abbr"),
+                  tz_offset=timezone.get("offset") if isinstance(timezone.get("offset"), int) else None)
+    return result
+
+
+def norm_ip_api(data):
+    asn = re.match(r"AS(\d+)\b", str(data.get("as") or ""), re.I)
+    connection_type = ("hosting" if data.get("hosting") is True else
+                       "mobile" if data.get("mobile") is True else None)
+    result = norm_keyless(dict(data, ip=data.get("query"), country_code=data.get("countryCode"),
+                               region=data.get("regionName"), asn=int(asn[1]) if asn else None,
+                               connection_type=connection_type, security={
+                                   "proxy": data.get("proxy"), "hosting": data.get("hosting")}))
+    result["source"] = "ip-api.com"
+    return result

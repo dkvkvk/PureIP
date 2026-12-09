@@ -132,6 +132,10 @@ def close_to_tray_enabled(cfg) -> bool:
     return bool(cfg.get("close_to_tray", False))
 
 
+def web_guard_enabled(cfg) -> bool:
+    return bool(cfg.get("web_guard_enabled", True))
+
+
 def auto_shrink_orb_enabled(cfg) -> bool:
     return bool(cfg.get("auto_shrink_orb", True))
 
