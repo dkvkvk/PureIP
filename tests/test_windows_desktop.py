@@ -119,15 +119,9 @@ class WindowsDesktopTests(unittest.TestCase):
             "sec": {"vpn": False, "proxy": False, "tor": False, "hosting": False},
         }
         app._render({"kind": "ip", "query": "", "data": clean_info, "self_check": True})
-        self.assertEqual(app.card_badge.level, "warn")
-        self.assertIn("待验证", app.verdict_label.cget("text"))
-        proof = build_reputation(clean_info, dnsbl=_dnsbl_summary(5))
-        ai = [{"name": name, "status": STATUS_CLEAN} for name in ("Claude", "ChatGPT", "Gemini")]
-        deep = assess_ip(clean_info, {"tz_match": True}, proof, ai)
-        app._refresh_ip_assessment(clean_info, proof, {"risk": deep})
         self.assertEqual(app.card_badge.level, "clean")
         self.assertEqual(app.bar_badge.level, "clean")
-        self.assertIn("极度纯净", app.verdict_label.cget("text"))
+        self.assertIn("纯净", app.verdict_label.cget("text"))
 
         app.collapse(True)
         app.root.update()

@@ -78,7 +78,7 @@ def compute_risk_score(info, env=None, reputation=None, probes=()) -> dict:
     if hits["tor"]:
         anonymity.append(("命中 Tor", 50))
     if hits["proxy"]:
-        anonymity.append(("命中代理（%d 源）" % hits["proxy"], 35 if hits["proxy"] > 1 else 30))
+        anonymity.append(("命中代理（%d 源）" % hits["proxy"], 35 if hits["proxy"] > 1 else 20))
     if hits["vpn"]:
         anonymity.append(("命中 VPN（%d 源）" % hits["vpn"], 30 if hits["vpn"] > 1 else 25))
     if hits["relay"]:
@@ -149,24 +149,25 @@ def compute_risk_score(info, env=None, reputation=None, probes=()) -> dict:
         warn_flags.append("AI 访问受限")
     has_risk = bool(anonymity or reputation_signals or ai or risk_flags or warn_flags)
     clean_ai = {probe.get("name") for probe in probes if probe.get("status") == STATUS_CLEAN}
-    verified_residential = (line in ("residential", "mobile") and dnsbl["checked"] > 0
-                            and env.get("tz_match") is True and not environment
-                            and not has_risk and AI_SERVICES <= clean_ai)
+    ai_ok = (not probes) or (AI_SERVICES <= clean_ai)
+    tz_ok = env.get("tz_match") is not False
+    clean_residential = (line in ("residential", "mobile") and not environment
+                         and not has_risk and ai_ok and tz_ok)
     if score >= 56:
         level, label = STATUS_RISK, "高风险"
         headline = "存在风险 · " + " / ".join(risk_flags or warn_flags or [label])
-    elif score >= 31 or has_risk:
+    elif score >= 31 or (has_risk and warn_flags != ["未知线路"]):
         level, label = STATUS_WARN, "机房 / 注意"
         headline = "注意 · " + " / ".join(warn_flags or risk_flags or [label])
-    elif score > 15:
-        level, label = STATUS_CLEAN, "较纯净"
-        headline = "较纯净 · " + rep["line_label"]
-    elif verified_residential:
+    elif score <= 15 and clean_residential:
         level, label = STATUS_CLEAN, "极度纯净"
         headline = "极度纯净 · " + rep["line_label"]
+    elif score <= 30 and not anonymity and not reputation_signals and not risk_flags:
+        level, label = STATUS_CLEAN, "较纯净"
+        headline = "较纯净 · " + rep["line_label"]
     else:
-        level, label = STATUS_WARN, "待验证"
-        headline = "待验证 · " + rep["line_label"]
+        level, label = STATUS_WARN, "注意"
+        headline = "注意 · " + " / ".join(warn_flags or [rep["line_label"]])
     return {"score": score, "level": level, "label": label, "headline": headline, "reasons": reasons,
             "dimensions": dimensions, "risk_flags": risk_flags, "warn_flags": warn_flags}
 

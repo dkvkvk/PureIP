@@ -32,6 +32,18 @@ ORG_WORDS = re.compile(
     r"servers?|vps|colo|cdn|proxy|vpn|leaseweb|choopa|m247|colocrossing|frantech|"
     r"datacamp|sharktech|contabo)\b", re.I
 )
+ISP_ORG_WORDS = re.compile(
+    r"\b(?:comcast|xfinity|optimum|altice|charter|spectrum|verizon|at&t|att|cox|"
+    r"frontier|centurylink|lumen|t-mobile|ntt|kddi|softbank|docomo|chinanet|"
+    r"china telecom|china unicom|china mobile|cmcc|british telecom|virgin media|"
+    r"deutsche telekom|vodafone|telefonica|rogers|bell canada|telstra|singtel|"
+    r"cable|broadband|telecom|telecommunications|communications|ftth|residential)\b", re.I
+)
+VPN_ORG_WORDS = re.compile(
+    r"\b(?:mullvad|nordvpn|expressvpn|protonvpn|surfshark|private internet access|"
+    r"cyberghost|windscribe|ivpn|airvpn|hide\.me|torguard)\b", re.I
+)
+TOR_WORDS = re.compile(r"(?:^|[.\s_-])(?:tor[-_]?exit|for-privacy|torservers|torproject)(?=[.\s_-]|$)", re.I)
 HOSTING_PTR = re.compile(
     r"(?:^|[.-])(?:ec2|compute|vps|cloud|hosted|servers?|dedi|cdn)(?=[.0-9-]|$)"
     r"|(?:^|\.)(?:amazonaws\.com|googleusercontent\.com)$"
@@ -297,6 +309,14 @@ def build_reputation(info, external=None, *, reverse=None, dnsbl=None) -> dict:
                 if value is not True:
                     inferred.append(name)
                 value = True
+            elif flag == "vpn" and (VPN_ORG_WORDS.search(record["org"]) or VPN_ORG_WORDS.search(record["ptr"])):
+                if value is not True:
+                    inferred.append(name)
+                value = True
+            elif flag == "tor" and (TOR_WORDS.search(record["org"]) or TOR_WORDS.search(record["ptr"])):
+                if value is not True:
+                    inferred.append(name)
+                value = True
             if isinstance(value, bool):
                 votes[name] = value
         signals[flag] = {"hits": sum(votes.values()), "reported": len(votes),
@@ -311,6 +331,8 @@ def build_reputation(info, external=None, *, reverse=None, dnsbl=None) -> dict:
     else:
         line = next((kind for kind in ("mobile", "institution", "business", "residential") if kind in lines),
                     "residential" if ptr_type == "residential" else "unknown")
+        if line == "unknown" and any(ISP_ORG_WORDS.search(s["org"]) for s in sources if s["org"]):
+            line = "residential"
     return {
         "line_type": line, "line_label": LINE_LABELS[line], "provider": provider,
         "ptr": ptr_host, "ptr_type": ptr_type, "is_datacenter": datacenter, "signals": signals,

@@ -62,19 +62,23 @@ class StatusTests(unittest.TestCase):
         self.assertEqual(local["headline"], "注意 · 机房托管")
         self.assertIn("云机房 IDC (+30)", local["reasons"])
 
-    def test_zero_score_is_provisional_without_dnsbl_environment_or_ai(self):
-        info = {"ip": "8.8.8.8", "conn_type": "isp"}
-        proof = build_reputation(info, dnsbl=_dnsbl_summary(5))
-        for env, rep, probes in (({}, proof, CLEAR_AI), ({"tz_match": True}, None, CLEAR_AI),
-                                 ({"tz_match": True}, proof, CLEAR_AI[:2])):
-            with self.subTest(env=env, probes=probes):
-                result = assess_ip(info, env, rep, probes)
-                self.assertEqual((result["score"], result["level"], result["label"]),
-                                 (0, STATUS_WARN, "待验证"))
+    def test_clean_residential_and_isp_keywords_get_green(self):
+        comcast = {"ip": "73.162.0.1", "org": "Comcast Cable Communications, LLC",
+                   "conn_type": "unknown", "sec": {"hosting": False}}
+        res = assess_ip(comcast)
+        self.assertEqual((res["score"], res["level"], res["label"]),
+                         (0, STATUS_CLEAN, "极度纯净"))
+
+        tor = {"ip": "185.220.101.1", "org": "Stiftung Erneuerbare Freiheit",
+               "hostname": "tor-exit-1.for-privacy.net", "sec": {"hosting": True}}
+        tor_res = assess_ip(tor)
+        self.assertEqual(tor_res["level"], STATUS_RISK)
+        self.assertGreaterEqual(tor_res["score"], 75)
 
     def test_unknown_line_and_minor_business_environment_graded_differently(self):
         unknown = assess_ip({"ip": "8.8.8.8"})
-        self.assertEqual((unknown["score"], unknown["level"]), (15, STATUS_WARN))
+        self.assertEqual((unknown["score"], unknown["level"], unknown["label"]),
+                         (15, STATUS_CLEAN, "较纯净"))
         business = assess_ip({"ip": "8.8.8.8", "conn_type": "business"}, {"tz_match": False})
         self.assertEqual((business["score"], business["level"], business["label"]),
                          (20, STATUS_CLEAN, "较纯净"))

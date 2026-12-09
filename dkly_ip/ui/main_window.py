@@ -278,17 +278,19 @@ class App(Dialogs):
         self.ip_label = tk.Label(top_line, text="—", bg=p["card"], fg=p["fg"],
                                  font=self.f_num, anchor="w")
         self.ip_label.pack(side="left")
-        self.verdict_label = tk.Label(top_line, text="等待检测", bg=p["card"], fg=p["dim"],
-                                      font=self.f_ui_b, anchor="e")
+        self.verdict_label = tk.Label(top_line, text="等待检测", bg=p["card2"], fg=p["dim"],
+                                      font=self.f_ui_s, padx=8, pady=2, anchor="e")
         self.verdict_label.pack(side="right", padx=(8, 0))
 
         self.sub_label = tk.Label(head_text, text="输入 IP 或域名回车，或点「本机」检测出口",
                                   bg=p["card"], fg=p["dim"], font=self.f_mono, anchor="w")
         self.sub_label.pack(fill="x", pady=(2, 0))
 
-        # 细分隔线
-        self.divider = tk.Frame(self.card, bg=p["divider"], height=1)
+        # 卡片内 3px 风险分进度轨（空闲/DNS 时呈柔和分隔线）
+        self.divider = tk.Frame(self.card, bg=p["divider"], height=3)
         self.divider.pack(fill="x", padx=14)
+        self.divider.pack_propagate(False)
+        self.risk_fill = tk.Frame(self.divider, bg=p["divider"], height=3)
 
         # IP 详情区（键值两栏对齐，空行自动隐藏）
         self.info_frame = tk.Frame(self.card, bg=p["card"])
@@ -399,7 +401,7 @@ class App(Dialogs):
         self.head_text.configure(bg=p["card"])
         self.top_line.configure(bg=p["card"])
         self.ip_label.configure(bg=p["card"], fg=p["fg"])
-        self.verdict_label.configure(bg=p["card"])
+        self.verdict_label.configure(bg=p["card2"])
         self.sub_label.configure(bg=p["card"], fg=p["dim"])
         self.divider.configure(bg=p["divider"])
         self.info_frame.configure(bg=p["card"])
@@ -971,8 +973,12 @@ class App(Dialogs):
         self.card_badge.set_level(level)
         self.ip_label.configure(text=info.get("ip") or "—", fg=p["fg"])
         self.verdict_label.configure(
-            text="%s · %d分" % (assessment["headline"], assessment["score"]), fg=color
+            text="%s · %d分" % (assessment["headline"], assessment["score"]),
+            bg=p["card2"], fg=color,
         )
+        ratio = max(0.04, min(1.0, assessment["score"] / 100.0))
+        self.risk_fill.configure(bg=self._strip_color(level))
+        self.risk_fill.place(relx=0, rely=0, relwidth=ratio, relheight=1)
 
         change = None
         if result.get("self_check"):
@@ -1058,7 +1064,8 @@ class App(Dialogs):
         self.card_badge.set_level(STATUS_IDLE)
         self.ip_label.configure(text=data.get("query") or result["query"], fg=p["blue"])
         total = sum(len(v) for v in (data.get("records") or {}).values())
-        self.verdict_label.configure(text="DNS · %d 条" % total, fg=p["blue"])
+        self.verdict_label.configure(text="DNS · %d 条" % total, bg=p["card2"], fg=p["blue"])
+        self.risk_fill.place_forget()
         bits = ["DNS"]
         if data.get("type"):
             bits.append(data["type"])
