@@ -704,15 +704,22 @@ class App(Dialogs):
             self._show_clipboard_hint()
 
     def handle_launch(self, args, *, activate=False, initial=False):
-        if activate:
+        minimized = initial and ("--minimized" in args or "--tray" in args)
+        if minimized:
+            if self._tray.active:
+                self.root.withdraw()
+            else:
+                self.root.deiconify()
+        elif activate:
             self.activate()
         for flag, open_dialog in (("--help-window", self.open_help), ("--bulk", self.open_bulk),
                                   ("--history", self.open_history), ("--guide", self.open_guide),
                                   ("--diag", self.open_diagnostics)):
             if flag in args:
                 open_dialog()
-        if args and args[0] and not args[0].startswith("-"):
-            self._launch_queries.append(args[0])
+        positional = [a for a in args if a and not a.startswith("-")]
+        if positional:
+            self._launch_queries.append(positional[0])
             self._run_next_launch_query()
         elif initial and auto_check_self_enabled(self.cfg):
             self.check_self_ip()

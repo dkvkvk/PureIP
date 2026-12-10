@@ -8,11 +8,12 @@ from tkinter import filedialog, messagebox
 
 from .. import __version__
 from ..api import ApiError, clear_cache, lookup_ip
-from ..autostart import SUPPORTED as AUTOSTART_SUPPORTED, is_autostart_enabled, set_autostart
+from ..autostart import (SUPPORTED as AUTOSTART_SUPPORTED, is_autostart_enabled,
+                         is_autostart_minimized, set_autostart)
 from ..config import (KEY_DECRYPT_FAILED, add_history, alert_on_risk_enabled,
                       auto_check_self_enabled, auto_check_update_enabled, auto_shrink_orb_enabled,
-                      close_to_tray_enabled, filter_history, global_hotkey_enabled,
-                      monitor_interval_seconds, theme_name, web_guard_enabled)
+                      autostart_minimized_enabled, close_to_tray_enabled, filter_history,
+                      global_hotkey_enabled, monitor_interval_seconds, theme_name, web_guard_enabled)
 from ..env_check import PROBE_SERVICES, check_environment, compute_risk_score, run_full_diagnostics
 from ..export import BLOCKLIST_FORMATS, export_blocklist, scan_rows_to_csv
 from ..formatting import clip
@@ -1297,7 +1298,10 @@ class Dialogs:
                 "快捷键未注册" if HOTKEY_SUPPORTED and global_hotkey_enabled(self.cfg) else "快捷键已关闭")
             guard_txt = ("护盾运行中" if self._web_monitor.active else "护盾已开启，等待启动") if (
                 BROWSER_SUPPORTED and web_guard_enabled(self.cfg)) else ("护盾已暂停" if BROWSER_SUPPORTED else "护盾手动检测")
-            auto_txt = "开机自启：开" if (AUTOSTART_SUPPORTED and is_autostart_enabled()) else "开机自启：关"
+            if AUTOSTART_SUPPORTED and is_autostart_enabled():
+                auto_txt = "开机自启：静默托盘" if is_autostart_minimized() else "开机自启：开"
+            else:
+                auto_txt = "开机自启：关"
             wl_cnt = len(whitelist_domains(self.cfg.get("web_guard_whitelist", ())))
             live_summary.configure(
                 text="%s  ·  %s  ·  %s（白名单 %d） ·  %s  ·  v%s" % (
@@ -1399,25 +1403,39 @@ class Dialogs:
         auto_shrink_orb = tk.BooleanVar(master=win, value=auto_shrink_orb_enabled(self.cfg))
         close_to_tray = tk.BooleanVar(master=win, value=close_to_tray_enabled(self.cfg))
         autostart_initial = is_autostart_enabled()
+        autostart_min_initial = is_autostart_minimized() if autostart_initial else autostart_minimized_enabled(self.cfg)
         autostart_var = tk.BooleanVar(master=win, value=autostart_initial)
+        autostart_min_var = tk.BooleanVar(master=win, value=autostart_min_initial)
 
         grid_ui = tk.Frame(sec_ui, bg=p["card"])
         grid_ui.pack(fill="x")
         grid_ui.columnconfigure(0, weight=1)
         grid_ui.columnconfigure(1, weight=1)
+        autostart_min_chk = None
         for idx, (text, var, enabled) in enumerate((
             ("读取剪贴板提示", clipboard_hint, True),
             ("全局快捷键 (Ctrl+Alt+I)", global_hotkey, HOTKEY_SUPPORTED),
             ("失焦自动缩成悬浮球", auto_shrink_orb, True),
             ("关闭按钮(✕)藏到托盘", close_to_tray, TRAY_SUPPORTED),
             ("开机自动启动 PureIP", autostart_var, AUTOSTART_SUPPORTED),
+            ("开机时静默隐藏到托盘", autostart_min_var, AUTOSTART_SUPPORTED and TRAY_SUPPORTED),
         )):
-            tk.Checkbutton(
+            chk = tk.Checkbutton(
                 grid_ui, text=text, variable=var, bg=p["card"], fg=p["fg"],
                 activebackground=p["card"], activeforeground=p["fg"], selectcolor=p["card2"],
                 state="normal" if enabled else "disabled",
                 font=self.f_ui_s, highlightthickness=0, anchor="w",
-            ).grid(row=idx // 2, column=idx % 2, sticky="w", padx=(0, 8), pady=1)
+            )
+            chk.grid(row=idx // 2, column=idx % 2, sticky="w", padx=(0, 8), pady=1)
+            if text == "开机时静默隐藏到托盘":
+                autostart_min_chk = chk
+
+        def sync_autostart_min_state(*_):
+            if autostart_min_chk is not None and AUTOSTART_SUPPORTED and TRAY_SUPPORTED:
+                autostart_min_chk.configure(state="normal" if autostart_var.get() else "disabled")
+
+        autostart_var.trace_add("write", sync_autostart_min_state)
+        sync_autostart_min_state()
 
         # --- 分组 3：出口监控与网页安全护盾 ---
         sec_guard = make_section("出口监控与全浏览器网页护盾")
@@ -1479,6 +1497,7 @@ class Dialogs:
             web_guard.set(True)
             monitor_interval.set(0)
             auto_update.set(True)
+            autostart_min_var.set(True)
             notice.configure(text="已恢复推荐默认选项（保留 API Key），点击「保存」生效", fg=p["accent"])
 
         def save():
@@ -1498,12 +1517,24 @@ class Dialogs:
                 monitor_interval=monitor_interval.get(),
                 web_guard_enabled=web_guard.get(),
                 auto_check_update=auto_update.get(),
+                autostart_minimized=autostart_min_var.get(),
             )
             cfg.pop(KEY_DECRYPT_FAILED, None)
             autostart_note = ""
-            if AUTOSTART_SUPPORTED and autostart_var.get() != autostart_initial:
-                ok = set_autostart(autostart_var.get())
-                autostart_note = " · 自启" + ("已开" if autostart_var.get() else "已关") if ok else " · 自启设置失败"
+            if AUTOSTART_SUPPORTED and (
+                autostart_var.get() != autostart_initial
+                or (autostart_var.get() and autostart_min_var.get() != autostart_min_initial)
+            ):
+                ok = set_autostart(autostart_var.get(), minimized=autostart_min_var.get())
+                if ok:
+                    if not autostart_var.get():
+                        autostart_note = " · 自启已关"
+                    elif autostart_min_var.get():
+                        autostart_note = " · 自启已开(静默托盘)"
+                    else:
+                        autostart_note = " · 自启已开"
+                else:
+                    autostart_note = " · 自启设置失败"
             if self._save_config(cfg):
                 if new_key != old_key:
                     clear_cache()

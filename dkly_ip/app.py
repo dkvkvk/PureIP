@@ -40,6 +40,8 @@ def main(argv):
     try:
         enable_dpi_awareness()
         root = tk.Tk()
+        if "--minimized" in argv[1:] or "--tray" in argv[1:]:
+            root.withdraw()
         app = App(root)
 
         def poll_launches():

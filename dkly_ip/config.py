@@ -148,6 +148,10 @@ def auto_check_update_enabled(cfg) -> bool:
     return bool(cfg.get("auto_check_update", True))
 
 
+def autostart_minimized_enabled(cfg) -> bool:
+    return bool(cfg.get("autostart_minimized", True))
+
+
 def ignored_update_version(cfg) -> str:
     value = cfg.get("ignored_update_version")
     return str(value).strip() if isinstance(value, str) else ""
