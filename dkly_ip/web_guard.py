@@ -233,7 +233,8 @@ def _resolve(host, port):
 
 
 def _inspect_endpoint(target, check_tls):
-    deadline = time.monotonic() + 3
+    timeout = 3.0
+    deadline = time.monotonic() + timeout
     try:
         addresses = _resolve(target.host, target.port)
     except OSError:
@@ -253,13 +254,13 @@ def _inspect_endpoint(target, check_tls):
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     break
-                raw.settimeout(remaining)
+                raw.settimeout(min(remaining, timeout))
                 endpoint = (str(address), target.port)
                 raw.connect(endpoint if address.version == 4 else (*endpoint, 0, 0))
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     break
-                raw.settimeout(remaining)
+                raw.settimeout(min(remaining, timeout))
                 with context.wrap_socket(raw, server_hostname=target.host):
                     return tuple(map(str, addresses)), "TLS 证书与域名校验通过", False
         except ssl.SSLCertVerificationError as exc:

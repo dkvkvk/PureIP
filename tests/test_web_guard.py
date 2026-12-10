@@ -64,13 +64,14 @@ class WebGuardTests(unittest.TestCase):
             context.wrap_socket.side_effect = exc
             with self.subTest(code=code), patch("socket.socket", return_value=raw), \
                     patch.object(guard, "_resolve", return_value=[ipaddress.ip_address("8.8.8.8")]), \
+                    patch.object(guard.time, "monotonic", return_value=255.99999999999997), \
                     patch.object(guard, "_ssl_context", return_value=context):
                 result = guard.analyze_url("https://tls.example", use_cache=False)
             self.assertIn(text, result["tls_detail"])
             self.assertEqual(result["level"], "risk")
             raw.connect.assert_called_once_with(("8.8.8.8", 443))
             context.wrap_socket.assert_called_once_with(raw, server_hostname="tls.example")
-            self.assertLessEqual(raw.settimeout.call_args.args[0], 3)
+            self.assertEqual([args[0] for args, _ in raw.settimeout.call_args_list], [3.0, 3.0])
 
     def test_tls_uses_public_pinned_address_and_ignores_fake_ip(self):
         dns_results = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("198.18.1.8", 443)),
