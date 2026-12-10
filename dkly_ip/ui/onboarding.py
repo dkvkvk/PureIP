@@ -35,24 +35,24 @@ TOUR_STEPS = (
     },
     {
         "target": "btn_diag",
-        "side": "above",
+        "side": "below",
         "title": "深度环境体检与 AI 测速",
-        "desc": "一键执行多源交叉验证、DNSBL 黑名单、RDAP 原生 IP、IPv4/IPv6 双栈与 DNS 泄漏检测，并实测 Claude / ChatGPT / Gemini 连通风控。",
-        "action": ("打开体检", "open_diagnostics", True),
+        "desc": "点顶部「体检」标签页：一键执行多源交叉验证、DNSBL 黑名单、RDAP 原生 IP、双栈/DNS 泄漏检测与 Claude/ChatGPT/Gemini 测速。",
+        "action": ("切到体检页", "open_diagnostics", True),
     },
     {
         "target": "btn_scan",
-        "side": "above",
+        "side": "below",
         "title": "入站日志风险扫描与封禁导出",
-        "desc": "支持导入 Nginx / SSH / 防火墙日志（单次最多 100 个公网 IP），自动按风险分与出现频次排序，双击复核，一键导出 Nginx / iptables / netsh 封禁规则。",
-        "action": ("打开扫描", "open_bulk", True),
+        "desc": "点顶部「扫描」标签页：导入 Nginx / SSH 日志（单次最多 100 IP），按风险分与频次排序，一键导出 Nginx / iptables / netsh 封禁规则。",
+        "action": ("切到扫描页", "open_bulk", True),
     },
     {
         "target": "btn_settings",
-        "side": "above",
-        "title": "免费 API Key、定时巡检与开机自启",
-        "desc": "免 key 即可用；填入免费 key 解锁完整风险信号（Windows 本机 DPAPI 加密保存），并可开启定时巡检、变红气泡提醒与开机自启动。",
-        "action": ("打开设置", "open_settings", True),
+        "side": "below",
+        "title": "设置、网页护盾与一键自更新",
+        "desc": "点顶部「护盾」管理全浏览器网页防护与白名单；点「设置」配主题、开机静默托盘自启、可选免费 Key 以及内嵌一键检测更新。",
+        "action": ("切到设置页", "open_settings", True),
     },
 )
 
@@ -68,6 +68,8 @@ def open_onboarding_dialog(app):
         return
 
     app.collapse(False)
+    if hasattr(app, "switch_tab"):
+        app.switch_tab("home")
     app.root.deiconify()
     app.root.lift()
     app.root.update_idletasks()

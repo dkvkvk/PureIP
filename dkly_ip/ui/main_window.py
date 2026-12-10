@@ -6,6 +6,7 @@ from collections import deque
 from queue import Empty, Queue
 from tkinter import messagebox
 
+from .. import __version__
 from ..api import ApiError, HOST, lookup_dns
 from ..config import (KEY_DECRYPT_FAILED, add_history, alert_on_risk_enabled,
                       auto_check_self_enabled, auto_check_update_enabled, auto_shrink_orb_enabled,
@@ -26,6 +27,7 @@ from ..win_hotkey import SUPPORTED as HOTKEY_SUPPORTED, GlobalHotkey
 from ..win_tray import SUPPORTED as TRAY_SUPPORTED, SystemTray
 from .dialogs import Dialogs
 from .geometry import restored_geometry, screen_bounds
+from .tabs import DiagnosticsTab, GuardTab, HistoryTab, ScannerTab, SettingsTab
 from .theme import font_factory, get_theme, next_theme
 from .widgets import CircleIcon, StatusDot, apply_window_shape, run_background, set_icon
 
@@ -63,6 +65,8 @@ class App(Dialogs):
         self._monitor_job = None
         self._update_job = None
         self._latest_update = None
+        self._tabs = {}
+        self._active_tab = "home"
         self._egress = None
         self._showing_self = False
         self._shape_key = None
@@ -77,10 +81,12 @@ class App(Dialogs):
             self.cfg.get("geometry"),
             (root.winfo_screenwidth(), root.winfo_screenheight()),
             screen_bounds(root),
+            default_size=(580, 520),
+            min_size=(540, 480),
         )
         self._expanded_width = int(geo.split("x", 1)[0])
         root.geometry(geo)
-        root.minsize(380, ORB_SIZE)
+        root.minsize(540, ORB_SIZE)
         set_icon(root)
 
         make_font = font_factory(root)
@@ -190,7 +196,7 @@ class App(Dialogs):
         body.pack(fill="both", expand=True, padx=14, pady=(6, 12))
         self.body = body
 
-        # 底部栏先用 side="bottom" 固定占位，绝不被截断
+        # 底部状态栏先用 side="bottom" 固定占位，绝不被截断
         foot = tk.Frame(body, bg=p["bg"])
         foot.pack(side="bottom", fill="x", pady=(8, 0))
         self.foot = foot
@@ -203,15 +209,11 @@ class App(Dialogs):
         self.actions_frame = actions
         self._foot_links = []
         for text, cmd in (
-            ("体检", self.open_diagnostics),
-            ("扫描", self.open_bulk),
-            ("历史", self.open_history),
-            ("帮助", self.open_help),
-            ("设置", self.open_settings),
             ("复制", self.copy_result),
+            ("引导", self.open_guide),
         ):
             lbl = tk.Label(actions, text=text, bg=p["bg"], fg=p["muted"], font=self.f_ui_s,
-                           padx=4, cursor="hand2")
+                           padx=5, cursor="hand2")
             lbl.pack(side="left")
             lbl.bind("<Button-1>", lambda e, fn=cmd: fn())
             lbl.bind("<Enter>", lambda e, w=lbl: w.configure(fg=self.palette["accent"]))
@@ -219,15 +221,45 @@ class App(Dialogs):
             self._foot_links.append(lbl)
             if text == "复制":
                 self.copy = lbl
-            elif text == "体检":
-                self.btn_diag = lbl
-            elif text == "扫描":
-                self.btn_scan = lbl
-            elif text == "设置":
-                self.btn_settings = lbl
+        self.ver_foot = tk.Label(actions, text="v" + __version__, bg=p["bg"], fg=p["dim"],
+                                 font=self.f_tiny, padx=4)
+        self.ver_foot.pack(side="left")
+
+        # 顶部胶囊导航栏（统一单窗口多标签，不再弹出套娃小窗）
+        nav_wrap = tk.Frame(body, bg=p["tab_bg"], highlightthickness=1, highlightbackground=p["line"])
+        nav_wrap.pack(fill="x", pady=(0, 8))
+        self.nav_wrap = nav_wrap
+        self._nav_buttons = {}
+        nav_items = (
+            ("home", "首页"),
+            ("diag", "体检"),
+            ("scan", "扫描"),
+            ("guard", "护盾"),
+            ("history", "历史"),
+            ("settings", "设置"),
+        )
+        for col, (tid, title) in enumerate(nav_items):
+            nav_wrap.columnconfigure(col, weight=1)
+            lbl = tk.Label(nav_wrap, text=title, bg=p["tab_bg"], fg=p["muted"],
+                           font=self.f_ui_s, pady=5, cursor="hand2")
+            lbl.grid(row=0, column=col, sticky="ew", padx=2, pady=2)
+            lbl.bind("<Button-1>", lambda e, k=tid: self.switch_tab(k))
+            lbl.bind("<Enter>", lambda e, k=tid, w=lbl: w.configure(fg=self.palette["fg"]) if self._active_tab != k else None)
+            lbl.bind("<Leave>", lambda e, k=tid, w=lbl: w.configure(fg=self.palette["muted"]) if self._active_tab != k else None)
+            self._nav_buttons[tid] = lbl
+        self.btn_diag = self._nav_buttons["diag"]
+        self.btn_scan = self._nav_buttons["scan"]
+        self.btn_guard = self._nav_buttons["guard"]
+        self.btn_settings = self._nav_buttons["settings"]
+
+        # 单窗口页面容器
+        self.page_host = tk.Frame(body, bg=p["bg"])
+        self.page_host.pack(fill="both", expand=True)
+        self.home_page = tk.Frame(self.page_host, bg=p["bg"])
+        self.home_page.pack(fill="both", expand=True)
 
         # 搜索行：统一高度 34px
-        row = tk.Frame(body, bg=p["bg"], height=34)
+        row = tk.Frame(self.home_page, bg=p["bg"], height=34)
         row.pack(fill="x")
         row.pack_propagate(False)
         self.search_row = row
@@ -275,7 +307,7 @@ class App(Dialogs):
         )
 
         # 主卡片
-        self.card = tk.Frame(body, bg=p["card"], highlightthickness=1, highlightbackground=p["line"])
+        self.card = tk.Frame(self.home_page, bg=p["card"], highlightthickness=1, highlightbackground=p["line"])
         self.card.pack(fill="both", expand=True, pady=(10, 0))
 
         # 卡片头部：左 36px 抗锯齿渐变圆标，右 IP + 一句话结论 + 元信息
@@ -421,6 +453,12 @@ class App(Dialogs):
         self.actions_frame.configure(bg=p["bg"])
         for lbl in self._foot_links:
             lbl.configure(bg=p["bg"], fg=p["muted"])
+        self.ver_foot.configure(bg=p["bg"], fg=p["dim"])
+        self.nav_wrap.configure(bg=p["tab_bg"], highlightbackground=p["line"])
+        self.page_host.configure(bg=p["bg"])
+        self.home_page.configure(bg=p["bg"])
+        self._refresh_nav_styles()
+        self._rebuild_tabs_for_theme()
         self.search_row.configure(bg=p["bg"])
         self.entry_holder.configure(bg=p["card"], highlightbackground=p["line"])
         self.entry.configure(bg=p["card"], fg=p["fg"], insertbackground=p["accent"])
@@ -449,6 +487,96 @@ class App(Dialogs):
         self.dns_box.configure(bg=p["card"], fg=p["blue"])
         level = self.card_badge.level or STATUS_IDLE
         self.status_strip.configure(bg=self._strip_color(level))
+
+    # -------------------------------------------------- 单窗口多标签切换
+
+    def _refresh_nav_styles(self):
+        p = self.palette
+        for tid, lbl in self._nav_buttons.items():
+            active = tid == self._active_tab
+            lbl.configure(
+                bg=p["accent"] if active else p["tab_bg"],
+                fg=p["accent_fg"] if active else p["muted"],
+                font=self.f_ui_b if active else self.f_ui_s,
+            )
+
+    def _get_or_create_tab(self, tab_id):
+        if tab_id in self._tabs:
+            return self._tabs[tab_id]
+        builders = {
+            "diag": DiagnosticsTab,
+            "scan": ScannerTab,
+            "guard": GuardTab,
+            "history": HistoryTab,
+            "settings": SettingsTab,
+        }
+        cls = builders.get(tab_id)
+        if cls is None:
+            return None
+        tab = cls(self, self.page_host)
+        self._tabs[tab_id] = tab
+        return tab
+
+    def _rebuild_tabs_for_theme(self):
+        current = self._active_tab
+        for tid, tab in list(self._tabs.items()):
+            if hasattr(tab, "cancel_active"):
+                tab.cancel_active()
+            try:
+                tab.frame.destroy()
+            except tk.TclError:
+                pass
+        self._tabs.clear()
+        if current != "home":
+            self.home_page.pack_forget()
+            tab = self._get_or_create_tab(current)
+            if tab is not None:
+                tab.frame.pack(fill="both", expand=True)
+                tab.on_show()
+
+    def switch_tab(self, tab_id):
+        if tab_id not in self._nav_buttons:
+            return
+        if self.collapsed:
+            self.collapse(False)
+        for child in self.page_host.winfo_children():
+            child.pack_forget()
+        self._active_tab = tab_id
+        self._refresh_nav_styles()
+        if tab_id == "home":
+            self.home_page.pack(fill="both", expand=True)
+        else:
+            tab = self._get_or_create_tab(tab_id)
+            if tab is not None:
+                tab.frame.pack(fill="both", expand=True)
+                tab.on_show()
+
+    def open_diagnostics(self):
+        self.switch_tab("diag")
+
+    def open_bulk(self):
+        self.switch_tab("scan")
+
+    def open_web_guard(self):
+        self.switch_tab("guard")
+
+    def open_history(self):
+        self.switch_tab("history")
+
+    def open_settings(self):
+        self.switch_tab("settings")
+
+    def open_update_dialog(self, initial_info=None):
+        if initial_info is not None:
+            self._latest_update = initial_info
+        self.switch_tab("settings")
+        tab = self._tabs.get("settings")
+        if tab is not None:
+            if initial_info is None:
+                tab.run_update_check()
+            else:
+                tab.upd_state["info"] = initial_info
+                tab._render_update_area()
 
     # -------------------------------------------------- 窗口形状、悬浮球与托盘
 
@@ -582,10 +710,14 @@ class App(Dialogs):
         self.root.geometry("+%d+%d" % (x, y))
 
     def _sync_wrap(self):
+        if not self.geo_label.winfo_exists():
+            return
         width = max(180, self.root.winfo_width() - 105)
         for label in (self.geo_label, self.net_label, self.tz_label):
-            label.configure(wraplength=width)
-        self.error_label.configure(wraplength=max(220, self.root.winfo_width() - 60))
+            if label.winfo_exists():
+                label.configure(wraplength=width)
+        if self.error_label.winfo_exists():
+            self.error_label.configure(wraplength=max(220, self.root.winfo_width() - 60))
 
     def _refresh_bar_title(self):
         if self.collapsed and self._egress is not None:
@@ -681,6 +813,9 @@ class App(Dialogs):
     def quit(self):
         self._cancel_auto_shrink()
         self.stop_monitor()
+        scan_tab = self._tabs.get("scan")
+        if scan_tab is not None:
+            scan_tab.cancel_active()
         if self._update_job is not None:
             self.root.after_cancel(self._update_job)
             self._update_job = None

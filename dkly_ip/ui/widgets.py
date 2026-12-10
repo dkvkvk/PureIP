@@ -11,11 +11,41 @@ from ..winapi import bind
 from .theme import ACCENT, CARD, CARD2, DIM, GREEN, LINE, MUTED, RED
 
 
-def button(parent, text, command, *, bg, fg, font, padx=12, pady=5):
-    return tk.Button(parent, text=text, command=command, bg=bg, fg=fg,
-                     activebackground=bg, activeforeground=fg, disabledforeground=fg,
-                     font=font, padx=padx, pady=pady, bd=0, relief="flat",
-                     highlightthickness=0, cursor="hand2")
+def button(parent, text, command, *, bg, fg, font, padx=12, pady=5,
+           disabled_fg=None, hover_bg=None):
+    btn = tk.Button(
+        parent, text=text, command=command, bg=bg, fg=fg,
+        activebackground=hover_bg or bg, activeforeground=fg,
+        disabledforeground=disabled_fg or DIM,
+        font=font, padx=padx, pady=pady, bd=0, relief="flat",
+        highlightthickness=0, cursor="hand2",
+    )
+    if hover_bg:
+        btn.bind("<Enter>", lambda e: btn.configure(bg=hover_bg) if str(btn.cget("state")) == "normal" else None)
+        btn.bind("<Leave>", lambda e: btn.configure(bg=bg))
+    return btn
+
+
+def make_scrollable(parent, bg):
+    """创建自适应宽度的平滑垂直滚动容器，返回 (outer, canvas, inner)。"""
+    outer = tk.Frame(parent, bg=bg)
+    canvas = tk.Canvas(outer, bg=bg, highlightthickness=0, bd=0)
+    scrollbar = tk.Scrollbar(outer, orient="vertical", command=canvas.yview, width=10)
+    scrollbar.pack(side="right", fill="y")
+    canvas.pack(side="left", fill="both", expand=True)
+    canvas.configure(yscrollcommand=scrollbar.set)
+    inner = tk.Frame(canvas, bg=bg)
+    win_id = canvas.create_window(0, 0, window=inner, anchor="nw")
+    inner.bind("<Configure>", lambda _: canvas.configure(scrollregion=canvas.bbox("all")))
+    canvas.bind("<Configure>", lambda e: canvas.itemconfigure(win_id, width=e.width))
+
+    def _on_wheel(event):
+        if canvas.winfo_exists() and canvas.winfo_ismapped():
+            canvas.yview_scroll(-event.delta // 120, "units")
+
+    canvas.bind("<Enter>", lambda _: canvas.bind_all("<MouseWheel>", _on_wheel))
+    canvas.bind("<Leave>", lambda _: canvas.unbind_all("<MouseWheel>"))
+    return outer, canvas, inner
 
 
 def card(parent):
