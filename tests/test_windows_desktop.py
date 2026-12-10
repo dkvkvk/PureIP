@@ -1,3 +1,4 @@
+import ctypes
 import json
 import os
 import sys
@@ -18,6 +19,7 @@ from dkly_ip.status import STATUS_BUSY, STATUS_CLEAN, STATUS_RISK, STATUS_WARN, 
 from dkly_ip.updater import RELEASES_PAGE, UpdateCancelled, UpdateDestinationError
 from dkly_ip.ui.main_window import App
 from dkly_ip.ui.theme import THEMES
+from dkly_ip.winapi import bind
 
 
 UPDATE = {"current": "2.7.0", "latest": "2.8.0", "has_update": True, "notes": "offline fixture",
@@ -139,6 +141,44 @@ class WindowsDesktopTests(unittest.TestCase):
     @staticmethod
     def diagnostics_result(_info, _key, **_options):
         return {"env": {}, "reputation": build_reputation(None), "risk": {}, "probes": []}
+
+    def test_taskbar_entry_follows_orb_and_tray_visibility(self):
+        from ctypes import wintypes
+
+        user32 = ctypes.WinDLL("user32")
+        ancestor = bind(user32, "GetAncestor", (wintypes.HWND, wintypes.UINT), wintypes.HWND)
+        window_style = bind(user32, "GetWindowLongW", (wintypes.HWND, ctypes.c_int), wintypes.LONG)
+        is_visible = bind(user32, "IsWindowVisible", (wintypes.HWND,), wintypes.BOOL)
+        app_window, tool_window, layered = 0x40000, 0x80, 0x80000
+        app = self.start_tab_app(tray_active=True)
+        root = app.root
+
+        def assert_style(expected, visible=True):
+            root.update()
+            hwnd = ancestor(root.winfo_id(), 2)
+            style = window_style(hwnd, -20)
+            self.assertEqual(style & (app_window | tool_window), expected)
+            self.assertEqual(bool(is_visible(hwnd)), visible)
+            return style
+
+        assert_style(app_window)
+        app.collapse(True)
+        self.assertTrue(assert_style(tool_window) & layered)
+        self.assertTrue(app.orb_frame.winfo_ismapped())
+        app._orb_up(None)
+        assert_style(app_window)
+        self.assertTrue(app.body.winfo_ismapped())
+
+        app.collapse(True)
+        app.hide_to_tray()
+        assert_style(tool_window, visible=False)
+        app.collapse(False)
+        self.assertEqual(root.state(), "withdrawn")
+        assert_style(app_window, visible=False)
+        app.activate()
+        assert_style(app_window)
+        self.assertTrue(app.body.winfo_ismapped())
+        app.quit()
 
     def test_six_navigation_tabs_and_open_actions_stay_in_single_window(self):
         app = self.start_tab_app()

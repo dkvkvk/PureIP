@@ -1,4 +1,5 @@
 import os
+import threading
 import time
 import tkinter as tk
 from queue import Empty
@@ -8,6 +9,7 @@ from .config import config_dir
 from .instance import Instance
 from .selftest import selftest
 from .ui.main_window import App
+from .updater import cleanup_update_backups, running_executable
 from .winapi import bind
 
 
@@ -43,6 +45,9 @@ def main(argv):
         if "--minimized" in argv[1:] or "--tray" in argv[1:]:
             root.withdraw()
         app = App(root)
+        executable = running_executable()
+        if executable:
+            threading.Thread(target=cleanup_update_backups, args=(executable,), daemon=True).start()
 
         def poll_launches():
             try:

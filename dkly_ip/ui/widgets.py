@@ -12,6 +12,13 @@ from .theme import (ACCENT, BRAND_GRADIENT, CARD, CARD2, DIM, GREEN, LINE, MUTED
                     STATUS_GRADIENTS, lerp_hex)
 
 
+GWL_EXSTYLE = -20
+WS_EX_APPWINDOW = 0x00040000
+WS_EX_TOOLWINDOW = 0x00000080
+SW_HIDE, SW_SHOW, SW_SHOWNA = 0, 5, 8
+SWP_NOSIZE, SWP_NOMOVE, SWP_NOZORDER, SWP_NOACTIVATE, SWP_FRAMECHANGED = 1, 2, 4, 16, 32
+
+
 def button(parent, text, command, *, bg, fg, font, padx=12, pady=5,
            disabled_fg=None, hover_bg=None):
     btn = tk.Button(
@@ -76,6 +83,59 @@ def resolve_asset_path(filename, pack="") -> str:
     return str(path) if path.is_file() else ""
 
 
+def _wrapper_handle(root, user32):
+    from ctypes import wintypes
+
+    child = root.winfo_id()
+    get_ancestor = bind(user32, "GetAncestor", (wintypes.HWND, wintypes.UINT), wintypes.HWND)
+    return get_ancestor(child, 2) or child  # GA_ROOT = 2
+
+
+def set_taskbar_entry(root, visible, *, transparent_color=None):
+    """在窗口隐藏期间切换任务栏按钮和可选的透明背景。"""
+    if sys.platform != "win32":
+        return
+    try:
+        from ctypes import wintypes as wt
+
+        user32 = ctypes.WinDLL("user32")
+        hwnd = _wrapper_handle(root, user32)
+        get_style = bind(user32, "GetWindowLongW", (wt.HWND, ctypes.c_int), wt.LONG)
+        entry = WS_EX_APPWINDOW if visible else WS_EX_TOOLWINDOW
+        taskbar_flags = WS_EX_APPWINDOW | WS_EX_TOOLWINDOW
+        if transparent_color is None and get_style(hwnd, GWL_EXSTYLE) & taskbar_flags == entry:
+            return
+
+        set_style = bind(user32, "SetWindowLongW", (wt.HWND, ctypes.c_int, wt.LONG), wt.LONG)
+        is_visible = bind(user32, "IsWindowVisible", (wt.HWND,), wt.BOOL)
+        foreground = bind(user32, "GetForegroundWindow", (), wt.HWND)
+        show = bind(user32, "ShowWindow", (wt.HWND, ctypes.c_int), wt.BOOL)
+        set_pos = bind(user32, "SetWindowPos", (wt.HWND, wt.HWND, ctypes.c_int, ctypes.c_int,
+                                              ctypes.c_int, ctypes.c_int, wt.UINT), wt.BOOL)
+        was_visible = is_visible(hwnd)
+        restore = SW_SHOW if was_visible and foreground() == hwnd else SW_SHOWNA
+        # Explorer reads the old style when the window is hidden, then the new style when it reappears.
+        if was_visible:
+            show(hwnd, SW_HIDE)
+        try:
+            if transparent_color is not None:
+                try:
+                    root.attributes("-transparentcolor", transparent_color)
+                except tk.TclError:
+                    pass
+            # Tk rewrites extended styles when enabling transparency.
+            current = get_style(hwnd, GWL_EXSTYLE)
+            style = (current & ~taskbar_flags) | entry
+            set_style(hwnd, GWL_EXSTYLE, style)
+            flags = SWP_NOSIZE | SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED
+            set_pos(hwnd, None, 0, 0, 0, 0, flags)
+        finally:
+            if was_visible:
+                show(hwnd, restore)
+    except (OSError, tk.TclError):
+        pass
+
+
 def apply_window_shape(root, shape, width, height, radius=26):
     """在 Windows 上将顶层无边框窗口裁切为平滑圆角矩形或正圆（用于悬浮球）。"""
     if sys.platform != "win32":
@@ -84,13 +144,11 @@ def apply_window_shape(root, shape, width, height, radius=26):
         from ctypes import wintypes
 
         root.update_idletasks()
-        child = root.winfo_id()
-        if not child:
-            return False
         gdi32 = ctypes.WinDLL("gdi32")
         user32 = ctypes.WinDLL("user32")
-        get_ancestor = bind(user32, "GetAncestor", (wintypes.HWND, wintypes.UINT), wintypes.HWND)
-        hwnd = get_ancestor(child, 2) or child  # GA_ROOT = 2
+        hwnd = _wrapper_handle(root, user32)
+        if not hwnd:
+            return False
         set_rgn = bind(user32, "SetWindowRgn",
                        (wintypes.HWND, wintypes.HRGN, wintypes.BOOL), ctypes.c_int)
         delete_obj = bind(gdi32, "DeleteObject", (ctypes.c_void_p,), wintypes.BOOL)

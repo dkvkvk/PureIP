@@ -237,9 +237,65 @@ class UpdaterTests(unittest.TestCase):
         self.assertIn("Get-Process -Id 873", script)
         self.assertLess(script.index("WaitForExit"), script.index("::Replace($staged, $target, $backup)"))
         self.assertIn("PYINSTALLER_RESET_ENVIRONMENT", script)
+        cleanup = script.split("} finally {", 1)[1]
+        self.assertIn("if ($started)", cleanup)
+        self.assertLess(cleanup.index("[IO.File]::Delete($backup)"), cleanup.index("Start-Sleep"))
+        self.assertLess(cleanup.index("Start-Sleep"), cleanup.index("Remove-Item -LiteralPath $script"))
         self.assertIn("Remove-Item -LiteralPath $script", script)
         with self.assertRaises(ValueError):
             updater.build_update_script(target, staged, "873; throw 'injected'")
+
+    def test_startup_cleans_only_orphaned_update_backups(self):
+        self.dest.write_bytes(_exe())
+        orphan = self.folder / "pureip-update-a1b2c3d_.exe.new.bak"
+        rollback = self.folder / "pureip-update-b1c2d3e4.exe.new.bak"
+        staged = rollback.with_suffix("")
+        unrelated = self.folder / "PureIP.exe.bak"
+        for path in (orphan, rollback, staged, unrelated):
+            path.write_bytes(_exe())
+        directory = self.folder / "pureip-update-g1h2i3j4.exe.new.bak"
+        directory.mkdir()
+
+        updater.cleanup_update_backups(self.dest)
+
+        self.assertEqual(set(self.folder.iterdir()), {self.dest, rollback, staged, unrelated, directory})
+
+    def test_startup_waits_for_old_helper_and_retries_locked_backup(self):
+        self.dest.write_bytes(_exe())
+        backup = self.folder / "pureip-update-abcdefgh.exe.new.bak"
+        helper = self.folder / "pureip-update-bcdefghi.ps1"
+        backup.write_bytes(_exe())
+        helper.write_text("fixture")
+        real_unlink = os.unlink
+        sleeps = []
+
+        def wait(delay):
+            sleeps.append(delay)
+            if len(sleeps) == 1:
+                real_unlink(helper)
+
+        def unlink(path):
+            if len(sleeps) == 1:
+                raise PermissionError("backup locked by exiting bootloader")
+            real_unlink(path)
+
+        with patch.object(updater.time, "sleep", side_effect=wait), \
+                patch.object(updater.os, "unlink", side_effect=unlink) as remove:
+            updater.cleanup_update_backups(self.dest)
+        self.assertEqual(len(sleeps), 2)
+        self.assertEqual(remove.call_count, 2)
+        self.assertEqual(list(self.folder.iterdir()), [self.dest])
+
+    def test_startup_preserves_backup_when_update_failed_or_target_is_missing(self):
+        backup = self.folder / "pureip-update-abcdefgh.exe.new.bak"
+        backup.write_bytes(_exe())
+        updater.cleanup_update_backups(self.dest)
+        self.assertTrue(backup.is_file())
+        self.dest.write_bytes(_exe())
+        log = self.folder / "PureIP-update-error.log"
+        log.write_text("rollback failed")
+        updater.cleanup_update_backups(self.dest)
+        self.assertTrue(backup.is_file())
 
     def test_windows_helper_starts_hidden_or_cleans_script_on_launch_error(self):
         staged = self.folder / "pureip-update-fixture.exe.new"

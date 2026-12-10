@@ -29,7 +29,8 @@ from .dialogs import Dialogs
 from .geometry import restored_geometry, screen_bounds
 from .tabs import DiagnosticsTab, GuardTab, HistoryTab, ScannerTab, SettingsTab
 from .theme import font_factory, get_theme, next_theme
-from .widgets import CircleIcon, OrbitGauge, StatusDot, apply_window_shape, run_background, set_icon
+from .widgets import (CircleIcon, OrbitGauge, StatusDot, apply_window_shape, run_background,
+                      set_icon, set_taskbar_entry)
 
 
 ORB_SIZE = 58
@@ -102,6 +103,7 @@ class App(Dialogs):
         self._build()
         self._apply_theme()
         root.bind("<Escape>", lambda e: self.collapse(True))
+        root.bind("<Map>", self._on_root_map, add="+")
         root.bind("<FocusIn>", self._on_focus_in)
         root.bind("<FocusOut>", self._on_focus_out)
         root.bind("<Activate>", lambda e: self._cancel_auto_shrink())
@@ -598,6 +600,10 @@ class App(Dialogs):
         self._sync_wrap()
         self._sync_window_shape()
 
+    def _on_root_map(self, event):
+        if event.widget is self.root:
+            set_taskbar_entry(self.root, visible=not self.collapsed)
+
     def _sync_window_shape(self):
         w = self.root.winfo_width()
         h = self.root.winfo_height()
@@ -769,10 +775,6 @@ class App(Dialogs):
             oy = max(top, min(self.root.winfo_y(), bottom - ORB_SIZE))
             self.wrap.pack_forget()
             self.root.configure(bg=ORB_TRANSPARENT)
-            try:
-                self.root.attributes("-transparentcolor", ORB_TRANSPARENT)
-            except tk.TclError:
-                pass
             self.orb_frame.pack(fill="both", expand=True)
             self.root.minsize(ORB_SIZE, ORB_SIZE)
             self.root.geometry("%dx%d+%d+%d" % (ORB_SIZE, ORB_SIZE, ox, oy))
@@ -782,14 +784,13 @@ class App(Dialogs):
             ex = max(left, min(self.root.winfo_x() + ORB_SIZE - w, right - w))
             ey = max(top, min(self.root.winfo_y(), bottom - h))
             self.orb_frame.pack_forget()
-            try:
-                self.root.attributes("-transparentcolor", "")
-            except tk.TclError:
-                pass
             self.root.configure(bg=self.palette["bg"])
             self.wrap.pack(fill="both", expand=True)
             self.root.minsize(380, ORB_SIZE)
             self.root.geometry("%dx%d+%d+%d" % (w, h, ex, ey))
+        set_taskbar_entry(self.root, visible=not self.collapsed,
+                          transparent_color=ORB_TRANSPARENT if self.collapsed else "")
+        if not self.collapsed:
             self.entry.focus_set()
         self._refresh_bar_title()
         self.root.after_idle(self._sync_window_shape)

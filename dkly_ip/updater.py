@@ -8,9 +8,11 @@ import json
 import os
 import re
 import ssl
+import stat
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -27,6 +29,7 @@ CHECKSUM_SINCE = (2, 7, 0)
 USER_AGENT = "PureIP/%s" % __version__
 TAG = r"v[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}"
 TRANSFER_ERRORS = (OSError, http.client.HTTPException)
+UPDATE_BACKUP = re.compile(r"pureip-update-[a-z0-9_]{8}\.exe\.new\.bak\Z")
 
 
 class UpdateError(Exception):
@@ -258,6 +261,37 @@ def discard_update_file(path):
             os.unlink(path)
 
 
+def cleanup_update_backups(executable):
+    """回收旧版更新助手留下的备份，保留仍可能用于回滚的文件。"""
+    folder = os.path.dirname(os.path.abspath(executable))
+    error_log = os.path.join(folder, "PureIP-update-error.log")
+    for attempt in range(30):
+        try:
+            names = os.listdir(folder)
+        except OSError:
+            return
+        backups = [name for name in names if UPDATE_BACKUP.fullmatch(name)]
+        if not backups or os.path.lexists(error_log) or not os.path.isfile(executable):
+            return
+        # The helper's finally block removes its script after finishing any rollback.
+        pending = any(name.startswith("pureip-update-") and name.endswith(".ps1") for name in names)
+        if not pending:
+            for name in backups:
+                if name[:-4] in names:
+                    continue
+                path = os.path.join(folder, name)
+                try:
+                    if stat.S_ISREG(os.lstat(path).st_mode):
+                        os.unlink(path)
+                except FileNotFoundError:
+                    pass
+                except OSError:
+                    pending = True
+        if not pending or attempt == 29:
+            return
+        time.sleep(0.5)
+
+
 def stage_release_asset(url, executable, **options):
     """在运行中的 EXE 同目录预留私有新文件，验证后返回供辅助程序接管。"""
     _check_cancel(options.get("cancel_event"))
@@ -329,7 +363,17 @@ try {
     $log = [IO.Path]::Combine([IO.Path]::GetDirectoryName($target), 'PureIP-update-error.log')
     try { [IO.File]::WriteAllText($log, $failure) } catch {}
 } finally {
-    if ($started) { Remove-Item -LiteralPath $backup -Force -ErrorAction SilentlyContinue }
+    if ($started) {
+        # The old PyInstaller bootloader can still hold the renamed executable.
+        for ($attempt = 0; $attempt -lt 30; $attempt++) {
+            try {
+                [IO.File]::Delete($backup)
+                break
+            } catch {
+                if ($attempt -lt 29) { Start-Sleep -Milliseconds 400 }
+            }
+        }
+    }
     Remove-Item -LiteralPath $staged -Force -ErrorAction SilentlyContinue
     Remove-Item -LiteralPath $script -Force -ErrorAction SilentlyContinue
 }
