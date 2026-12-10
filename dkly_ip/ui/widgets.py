@@ -66,8 +66,12 @@ def set_icon(window, level=None):
             pass
 
 
-def resolve_asset_path(filename) -> str:
+def resolve_asset_path(filename, pack="") -> str:
     base = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parents[2]))
+    if pack:
+        packed = base / "assets" / pack / filename
+        if packed.is_file():
+            return str(packed)
     path = base / "assets" / filename
     return str(path) if path.is_file() else ""
 
@@ -160,25 +164,33 @@ class StatusDot(tk.Label):
 class CircleIcon(tk.Label):
     """基于 4x 超采样 PNG 的圆形状态图标（用于卡片大圆标和 58px 圆形悬浮球）。"""
 
-    def __init__(self, parent, prefix="badge", bg=CARD, level=STATUS_IDLE, cursor=""):
+    def __init__(self, parent, prefix="badge", bg=CARD, level=STATUS_IDLE, cursor="", pack=""):
         super().__init__(parent, bg=bg, bd=0, highlightthickness=0, cursor=cursor)
         self._prefix = prefix
+        self._pack = pack or ""
         self._images = {}
         self.level = None
         self.set_level(level)
 
+    def set_pack(self, pack=""):
+        pack = pack or ""
+        if pack != self._pack:
+            self._pack = pack
+            self.set_level(self.level)
+
     def _get_image(self, level):
         key = level if level in (STATUS_CLEAN, STATUS_WARN, STATUS_RISK, STATUS_BUSY) else STATUS_IDLE
-        if key not in self._images:
-            path = resolve_asset_path("%s_%s.png" % (self._prefix, key))
+        cache_key = (self._pack, key)
+        if cache_key not in self._images:
+            path = resolve_asset_path("%s_%s.png" % (self._prefix, key), pack=self._pack)
             if path:
                 try:
-                    self._images[key] = tk.PhotoImage(master=self, file=path)
+                    self._images[cache_key] = tk.PhotoImage(master=self, file=path)
                 except tk.TclError:
-                    self._images[key] = None
+                    self._images[cache_key] = None
             else:
-                self._images[key] = None
-        return self._images[key]
+                self._images[cache_key] = None
+        return self._images[cache_key]
 
     def set_level(self, level):
         level = level or STATUS_IDLE
@@ -257,7 +269,8 @@ class OrbitGauge(tk.Canvas):
         self.create_arc(pad, pad, s - pad, s - pad, start=45, extent=270,
                         style="arc", outline=track, width=w)
 
-        c1, c2 = STATUS_GRADIENTS.get(self._level, BRAND_GRADIENT)
+        grads = p.get("status_gradients") or STATUS_GRADIENTS
+        c1, c2 = grads.get(self._level, BRAND_GRADIENT)
         if self._level == STATUS_BUSY:
             segs = 10
             span = 110.0 / segs

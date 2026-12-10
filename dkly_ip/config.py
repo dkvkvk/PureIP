@@ -103,7 +103,7 @@ def save_config(cfg):
 
 
 MONITOR_INTERVALS = (0, 60, 300, 900)
-THEME_NAMES = ("midnight", "snow", "violet")
+THEME_NAMES = ("midnight", "snow", "violet", "carbon")
 
 
 def global_hotkey_enabled(cfg) -> bool:

@@ -929,7 +929,7 @@ class SettingsTab:
         theme_row.pack(fill="x", pady=(0, 5))
         tk.Label(theme_row, text="界面配色：", bg=p["card"], fg=p["muted"], font=app.f_ui_s).pack(side="left")
         self.selected_theme = tk.StringVar(master=self.frame, value=theme_name(app.cfg))
-        for tid in ("midnight", "snow", "violet"):
+        for tid in ("midnight", "snow", "violet", "carbon"):
             tk.Radiobutton(
                 theme_row, text=THEMES[tid]["name"], variable=self.selected_theme, value=tid,
                 bg=p["card"], fg=p["fg"], activebackground=p["card"], activeforeground=p["fg"],

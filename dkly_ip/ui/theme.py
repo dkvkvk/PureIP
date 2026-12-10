@@ -3,7 +3,7 @@
 import tkinter.font as tkfont
 
 
-THEME_ORDER = ("midnight", "snow", "violet")
+THEME_ORDER = ("midnight", "snow", "violet", "carbon")
 
 # Open Orbit 品牌与语义渐变端点
 BRAND_GRADIENT = ("#46DCF6", "#05BCA8")
@@ -90,6 +90,39 @@ THEMES = {
         "warn_fg": "#FBBF24",
         "red": "#FB7185",
         "blue": "#60A5FA",
+    },
+    "carbon": {
+        "name": "碳黑信号",
+        "icon_pack": "carbon",
+        "bg": "#09090B",
+        "card": "#141416",
+        "card2": "#1C1C20",
+        "hover": "#242429",
+        "tab_bg": "#09090B",
+        "accent_soft": "#0D2620",
+        "line": "#29292D",
+        "divider": "#222226",
+        "fg": "#F5F5F7",
+        "muted": "#929299",
+        "dim": "#62626B",
+        "accent": "#00E5B0",
+        "accent_hover": "#33ECC0",
+        "accent_fg": "#05261E",
+        "brand_start": "#F5F5F7",
+        "brand_end": "#00E5B0",
+        "green": "#00E5B0",
+        "green_fg": "#00E5B0",
+        "warn": "#FFD600",
+        "warn_fg": "#FFD600",
+        "red": "#FF334D",
+        "blue": "#A855F7",
+        "status_gradients": {
+            "clean": ("#F5F5F7", "#00E5B0"),
+            "warn": ("#F5F5F7", "#FFD600"),
+            "risk": ("#F5F5F7", "#FF334D"),
+            "busy": ("#F5F5F7", "#A855F7"),
+            "idle": ("#F5F5F7", "#8B919B"),
+        },
     },
 }
 
