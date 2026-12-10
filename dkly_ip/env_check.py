@@ -25,9 +25,12 @@ from .reputation import build_reputation, lookup_reputation
 from .status import STATUS_CLEAN, STATUS_RISK, STATUS_WARN, compute_risk_score
 
 
+CLAUDE_MESSAGES_URL = "https://api.anthropic.com/v1/messages"
+CHATGPT_STATUS_URL = "https://ios.chat.openai.com/public-api/mobile/server_status/v1"
+
 PROBE_SERVICES = (
-    ("Claude", "https://api.anthropic.com/v1/messages"),
-    ("ChatGPT", "https://ios.chat.openai.com/public-api/mobile/server_status/v1"),
+    ("Claude", CLAUDE_MESSAGES_URL),
+    ("ChatGPT", CHATGPT_STATUS_URL),
     ("Gemini", "https://gemini.google.com"),
     ("Google", "https://www.google.com/generate_204"),
     ("GitHub", "https://github.com"),
@@ -329,6 +332,8 @@ REGION_MESSAGE = re.compile(
     r"\b(?:not (?:currently )?(?:available|supported)|(?:currently )?unavailable)"
     r" in (?:your|this) (?:country|region|location)\b|\bunsupported country or region\b"
 )
+REGION_CODE = re.compile(r"\bunsupported_country(?:_region(?:_territory)?)?\b")
+PROBE_LOGIN_HOSTS = {"gemini.google.com": "accounts.google.com", "chatgpt.com": "auth.openai.com"}
 
 
 def _probe_result(name, url, status, summary, code=None, ms=None, finding=None):
@@ -343,49 +348,79 @@ def _probe_response(url, response, start):
     headers = getattr(response, "headers", None) or {}
     final_url = getattr(response, "geturl", lambda: url)() or url
     ms = int((time.monotonic() - start) * 1000)
-    if code == 451:
-        return STATUS_RISK, "地区不支持 (451)", code, ms, "region"
-    if headers.get("CF-Mitigated", "").lower() == "challenge":
-        return STATUS_WARN, "人机盾/风控 (%d)" % code, code, ms, "challenge"
-
-    try:
-        body = response.read(4096).decode("utf-8", "replace").lower() if code != 204 else ""
-    except NETWORK_ERRORS:
-        if code < 400:
-            raise
-        body = ""
-    visible = re.sub(r"<(?:script|style)\b[^>]*>.*?(?:</(?:script|style)\s*>|$)", " ", body, flags=re.S)
-    visible = " ".join(html.unescape(re.sub(r"<[^>]*>", " ", visible)).split())
-    if ("just a moment" in visible and "/cdn-cgi/challenge-platform/" in body
-            or "verify you are human" in visible):
-        return STATUS_WARN, "人机盾/风控 (%d)" % code, code, ms, "challenge"
-
     target = urllib.parse.urlsplit(url)
     final = urllib.parse.urlsplit(final_url)
-    target_host = re.sub(r"^www\.", "", target.hostname or "")
-    final_host = re.sub(r"^www\.", "", final.hostname or "")
-    login_hosts = {"gemini.google.com": "accounts.google.com", "chatgpt.com": "auth.openai.com"}
-    same_service = (final.scheme == "https" and
-                    final_host in (target_host, login_hosts.get(target_host)))
-    path_parts = urllib.parse.unquote(final.path).lower().replace("_", "-").split("/")
-    if same_service and any(part in REGION_PAGES for part in path_parts):
-        return STATUS_RISK, "地区不支持", code, ms, "region"
-    json_region_error = (
-        body.lstrip().startswith("{")
-        and re.search(r'"code"\s*:\s*"unsupported_country(?:_region(?:_territory)?)?"', body)
-    )
-    if same_service and (REGION_MESSAGE.search(visible) or json_region_error):
-        return STATUS_RISK, "地区不支持", code, ms, "region"
-    if code == 403:
-        return STATUS_WARN, "人机盾/风控 (403)", code, ms, "challenge"
-    if same_service and target_host == "api.anthropic.com" and code in (401, 405):
-        return STATUS_CLEAN, "可用", code, ms, None
-    if 200 <= code < 300 and same_service:
-        if target.path == "/generate_204" and code != 204:
-            return STATUS_WARN, "连通性响应异常 (%d)" % code, code, ms, None
-        return STATUS_CLEAN, "可用", code, ms, None
-    if 200 <= code < 400 and not same_service:
+    api_probe = url in (CLAUDE_MESSAGES_URL, CHATGPT_STATUS_URL)
+    target_host = target.hostname or ""
+    final_host = final.hostname or ""
+    if not api_probe:
+        target_host = re.sub(r"^www\.", "", target_host)
+        final_host = re.sub(r"^www\.", "", final_host)
+    allowed_hosts = (target_host, PROBE_LOGIN_HOSTS.get(target_host))
+    same_service = (final.scheme == "https" and final_host in allowed_hosts
+                    and (final.port or 443) == (target.port or 443) and final.username is None)
+    if not same_service:
         return STATUS_WARN, "跳转至其他站点 (%d)" % code, code, ms, None
+
+    if code == 451:
+        return STATUS_RISK, "地区不支持 (451)", code, ms, "region"
+    challenge_header = headers.get("CF-Mitigated", "").strip().lower() == "challenge"
+    claude_accepts_auth_error = url == CLAUDE_MESSAGES_URL and code in (401, 405)
+
+    try:
+        body = response.read(4096).decode("utf-8-sig", "replace") if code != 204 else ""
+    except NETWORK_ERRORS:
+        if (code < 400 or claude_accepts_auth_error) and not challenge_header:
+            raise
+        body = ""
+
+    data = None
+    if body.lstrip().startswith("{"):
+        try:
+            data = json.loads(body)
+        except (ValueError, RecursionError):
+            pass
+    body = body.lower()
+    visible = re.sub(r"<(?:script|style)\b[^>]*>.*?(?:</(?:script|style)\s*>|$)", " ", body, flags=re.S)
+    visible = " ".join(html.unescape(re.sub(r"<[^>]*>", " ", visible)).split())
+
+    path_parts = urllib.parse.unquote(final.path).lower().replace("_", "-").split("/")
+    if any(part in REGION_PAGES for part in path_parts):
+        return STATUS_RISK, "地区不支持", code, ms, "region"
+    if isinstance(data, dict):
+        error = data.get("error")
+        fields = (data, error) if isinstance(error, dict) else (data,)
+        region_error = any(REGION_CODE.fullmatch(str(entry.get(key) or "").lower())
+                           for entry in fields for key in ("code", "type", "error_type"))
+        messages = [str(entry.get(key) or "").lower()
+                    for entry in fields for key in ("message", "detail", "error_description")]
+        if isinstance(error, str):
+            messages.append(error.lower())
+    else:
+        region_error, messages = False, [visible]
+    # API error messages identify geo-blocks before a generic 403/405.
+    # For browser pages an explicit challenge header takes precedence over page copy.
+    if region_error or ((api_probe or not challenge_header) and
+                        any(REGION_MESSAGE.search(message) or REGION_CODE.search(message) for message in messages)):
+        return STATUS_RISK, "地区不支持", code, ms, "region"
+    if (challenge_header or code == 403 or "verify you are human" in visible
+            or ("just a moment" in visible and "/cdn-cgi/challenge-platform/" in body)):
+        return STATUS_WARN, "人机盾/风控 (%d)" % code, code, ms, "challenge"
+
+    unexpected = "连通性响应异常 (%d)" % code
+    if claude_accepts_auth_error:
+        if final.path != target.path or body.lstrip().startswith("<"):
+            return STATUS_WARN, unexpected, code, ms, None
+        return STATUS_CLEAN, "可用", code, ms, None
+    if 200 <= code < 300:
+        if api_probe and (final.path != target.path or body.lstrip().startswith("<")):
+            return STATUS_WARN, unexpected, code, ms, None
+        if url == CHATGPT_STATUS_URL and (
+                code != 200 or not isinstance(data, dict) or data.get("status") != "normal" or data.get("error")):
+            return STATUS_WARN, unexpected, code, ms, None
+        if target.path == "/generate_204" and code != 204:
+            return STATUS_WARN, unexpected, code, ms, None
+        return STATUS_CLEAN, "可用", code, ms, None
     status = STATUS_RISK if code >= 500 else STATUS_WARN
     return status, "HTTP %d" % code, code, ms, None
 

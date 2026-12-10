@@ -15,6 +15,18 @@ from dkly_ip.status import STATUS_CLEAN, STATUS_RISK, STATUS_WARN
 from dkly_ip.ui import dialogs
 
 
+EXPECTED_PROBES = (
+    ("Claude", "https://api.anthropic.com/v1/messages"),
+    ("ChatGPT", "https://ios.chat.openai.com/public-api/mobile/server_status/v1"),
+    ("Gemini", "https://gemini.google.com"),
+    ("Google", "https://www.google.com/generate_204"),
+    ("GitHub", "https://github.com"),
+)
+CHATGPT_NORMAL = b'{"status":"normal","message":null}'
+CLAUDE_NO_AUTH = b'{"type":"error","error":{"type":"authentication_error","message":"x-api-key header is required"}}'
+CLAUDE_METHOD_ERROR = b'{"type":"error","error":{"type":"invalid_request_error","message":"Method Not Allowed"}}'
+
+
 class FakeResponse(io.BytesIO):
     def __init__(self, data=b"", *, status=200, url=None, headers=None):
         super().__init__(data)
@@ -39,6 +51,155 @@ class EnvCheckTests(unittest.TestCase):
             guard = patch(target, side_effect=AssertionError("Unexpected live network call: " + target))
             guard.start()
             self.addCleanup(guard.stop)
+
+    def probe_endpoint(self, name, code, body=b"", *, url=None, headers=None):
+        target = dict(env_check.PROBE_SERVICES)[name]
+        if code >= 400:
+            error = HTTPError(url or target, code, "fixture", headers, io.BytesIO(body))
+            response = {"side_effect": error}
+        else:
+            response = {"return_value": FakeResponse(body, status=code, url=url, headers=headers)}
+        with patch("urllib.request.urlopen", **response):
+            return env_check.probe_service(name, target)
+
+    def assert_ai_score(self, probes, points):
+        ip = {"ip": "8.8.8.8", "conn_type": "isp"}
+        result = env_check.compute_risk_score(ip, probes=probes)
+        dim = result["dimensions"]["ai"]
+        self.assertEqual((dim["score"], dim["cap"]), (points, 20))
+        self.assertEqual(result["score"], points)
+
+    def test_default_probe_targets(self):
+        self.assertEqual(env_check.PROBE_SERVICES, EXPECTED_PROBES)
+
+    def test_claude_official_endpoint_401_and_405_are_reachable_and_unpenalized(self):
+        for code, body in ((401, CLAUDE_NO_AUTH), (405, CLAUDE_METHOD_ERROR)):
+            with self.subTest(code=code):
+                result = self.probe_endpoint("Claude", code, body)
+                self.assertEqual((result["status"], result["code"], result["finding"]), (STATUS_CLEAN, code, None))
+                self.assertRegex(result["summary"], r"^可用 · \d+ms$")
+                self.assert_ai_score([result], 0)
+
+    def test_claude_region_evidence_takes_precedence_over_401_403_and_405(self):
+        cases = (
+            (451, b"", {"CF-Mitigated": "challenge"}),
+            (403, b'{"error":{"type":"unsupported_country"}}', None),
+            (403, b'{"error":{"code":"unsupported_country"}}', {"CF-Mitigated": "challenge"}),
+            (405, b"Anthropic API is not available in your country.", None),
+            (405, b"unsupported_country", None),
+            (405, b'{"detail":"Anthropic API is not available in your country."}', None),
+            (401, b'{"error":{"type":"unsupported_country"}}', None),
+        )
+        for code, body, headers in cases:
+            with self.subTest(code=code, body=body):
+                result = self.probe_endpoint("Claude", code, body, headers=headers)
+                self.assertEqual((result["status"], result["code"], result["finding"]), (STATUS_RISK, code, "region"))
+                self.assertTrue(result["summary"].startswith("地区不支持"))
+                self.assert_ai_score([result], 15)
+
+    def test_claude_and_chatgpt_real_403_challenges_are_warn_and_add_five_points(self):
+        cases = (("Claude", None), ("Claude", {"CF-Mitigated": "challenge"}),
+                 ("ChatGPT", {"CF-Mitigated": "challenge"}))
+        for name, headers in cases:
+            with self.subTest(name=name, headers=headers):
+                result = self.probe_endpoint(name, 403, b"<html>Access denied</html>", headers=headers)
+                self.assertEqual((result["status"], result["code"], result["finding"]), (STATUS_WARN, 403, "challenge"))
+                self.assertRegex(result["summary"], r"^人机盾/风控 \(403\) · \d+ms$")
+                self.assert_ai_score([result], 5)
+
+    def test_foreign_portal_does_not_mark_api_available_or_incur_region_points(self):
+        for name in ("Claude", "ChatGPT"):
+            for code in (200, 401, 403, 405, 451):
+                with self.subTest(name=name, code=code):
+                    result = self.probe_endpoint(name, code, CHATGPT_NORMAL, url="https://portal.example/login")
+                    self.assertEqual((result["status"], result["code"], result["finding"]), (STATUS_WARN, code, None))
+                    self.assertIn("跳转至其他站点", result["summary"])
+                    self.assert_ai_score([result], 0)
+
+    def test_same_host_api_login_and_different_port_do_not_borrow_positive_health_checks(self):
+        cases = (
+            ("Claude", 401, CLAUDE_NO_AUTH, "https://api.anthropic.com/login"),
+            ("Claude", 405, CLAUDE_METHOD_ERROR, "https://api.anthropic.com:8443/v1/messages"),
+            ("ChatGPT", 200, CHATGPT_NORMAL, "https://ios.chat.openai.com/login"),
+            ("ChatGPT", 200, CHATGPT_NORMAL, "http://ios.chat.openai.com/public-api/mobile/server_status/v1"),
+        )
+        for name, code, body, url in cases:
+            with self.subTest(url=url):
+                result = self.probe_endpoint(name, code, body, url=url)
+                self.assertEqual((result["status"], result["finding"]), (STATUS_WARN, None))
+
+    def test_claude_server_failures_and_timeout_are_not_ai_penalties(self):
+        for code in (500, 502, 503):
+            with self.subTest(code=code):
+                result = self.probe_endpoint("Claude", code, b'{"error":{"message":"server unavailable"}}')
+                self.assertEqual((result["status"], result["code"], result["finding"]), (STATUS_RISK, code, None))
+                self.assert_ai_score([result], 0)
+        with patch("urllib.request.urlopen", side_effect=URLError(socket.timeout())):
+            result = env_check.probe_service(*env_check.PROBE_SERVICES[0])
+        self.assertEqual((result["status"], result["summary"], result["finding"]), (STATUS_RISK, "连接超时", None))
+        self.assert_ai_score([result], 0)
+        class TimedOutBody(io.BytesIO):
+            def read(self, _size=-1):
+                raise socket.timeout()
+
+        url = dict(EXPECTED_PROBES)["Claude"]
+        error = HTTPError(url, 405, "Method Not Allowed", None, TimedOutBody())
+        with patch("urllib.request.urlopen", side_effect=error):
+            result = env_check.probe_service("Claude", url)
+        self.assertEqual((result["status"], result["summary"], result["finding"]), (STATUS_RISK, "连接超时", None))
+
+    def test_claude_endpoint_html_interstitial_is_not_available(self):
+        for code in (200, 401, 405):
+            with self.subTest(code=code):
+                result = self.probe_endpoint("Claude", code, b"<html><title>Sign in</title></html>")
+                self.assertEqual((result["status"], result["finding"]), (STATUS_WARN, None))
+
+    def test_chatgpt_status_api_reads_normal_json_as_available(self):
+        result = self.probe_endpoint("ChatGPT", 200, CHATGPT_NORMAL)
+        self.assertEqual((result["status"], result["code"], result["finding"]), (STATUS_CLEAN, 200, None))
+        self.assertRegex(result["summary"], r"^可用 · \d+ms$")
+        self.assert_ai_score([result], 0)
+
+    def test_chatgpt_403_country_code_is_region_even_if_another_error_field_is_present(self):
+        for body in (
+            b'{"error":{"code":"unsupported_country_region_territory","type":"request_forbidden"}}',
+            b'{"error":{"error_type":"unsupported_country"}}',
+        ):
+            with self.subTest(body=body):
+                result = self.probe_endpoint("ChatGPT", 403, body)
+                self.assertEqual((result["status"], result["code"], result["finding"]), (STATUS_RISK, 403, "region"))
+                self.assertTrue(result["summary"].startswith("地区不支持"))
+                self.assert_ai_score([result], 15)
+
+    def test_chatgpt_200_login_page_and_non_normal_status_are_not_available(self):
+        for body in (b"<html><title>Sign in</title></html>", b'{"status":"maintenance"}',
+                     b'{"status":"normal","error":{"message":"backend failure"}}',
+                     b'{"status":"normal"', b'["normal"]', b""):
+            with self.subTest(body=body):
+                result = self.probe_endpoint("ChatGPT", 200, body)
+                self.assertEqual((result["status"], result["code"], result["finding"]), (STATUS_WARN, 200, None))
+                self.assertIn("连通性响应异常", result["summary"])
+                self.assert_ai_score([result], 0)
+
+    def test_chatgpt_timeout_or_portal_leaves_the_other_four_probes_available(self):
+        def fetch(request, **_kwargs):
+            if request.full_url == EXPECTED_PROBES[1][1]:
+                if chatgpt_status == STATUS_RISK:
+                    raise URLError(socket.timeout())
+                return FakeResponse(CHATGPT_NORMAL, url="https://portal.example/login")
+            if request.full_url == EXPECTED_PROBES[0][1]:
+                raise HTTPError(request.full_url, 405, "Method Not Allowed", None, io.BytesIO(CLAUDE_METHOD_ERROR))
+            return FakeResponse(status=204 if request.full_url == EXPECTED_PROBES[3][1] else 200)
+
+        for chatgpt_status, summary in ((STATUS_RISK, "连接超时"), (STATUS_WARN, "跳转至其他站点")):
+            with self.subTest(chatgpt_status=chatgpt_status), patch("urllib.request.urlopen", side_effect=fetch):
+                results = env_check.probe_all_services()
+                self.assertEqual([item["name"] for item in results], [name for name, _ in EXPECTED_PROBES])
+                self.assertEqual([item["status"] for item in results],
+                                 [STATUS_CLEAN, chatgpt_status, STATUS_CLEAN, STATUS_CLEAN, STATUS_CLEAN])
+                self.assertTrue(results[1]["summary"].startswith(summary))
+                self.assertIsNone(results[1]["finding"])
+                self.assert_ai_score(results, 0)
 
     def test_environment_timezone_and_locale_checks(self):
         jp_info = {"ip": "203.0.113.10", "cc": "JP", "tz_offset": 9 * 3600}
@@ -317,31 +478,57 @@ class EnvCheckTests(unittest.TestCase):
         services = env_check.PROBE_SERVICES
         barrier = Barrier(len(services), timeout=3)
 
-        def fetch(_request, **_kwargs):
+        def fetch(request, *, timeout, context):
+            self.assertEqual(timeout, 5)
+            self.assertIsNotNone(context)
+            self.assertEqual(request.get_method(), "GET")
+            self.assertIsNone(request.get_header("Authorization"))
+            self.assertIsNone(request.get_header("X-api-key"))
             barrier.wait()
-            return FakeResponse(status=204)
+            if request.full_url == EXPECTED_PROBES[0][1]:
+                raise HTTPError(request.full_url, 401, "Unauthorized", None, io.BytesIO(CLAUDE_NO_AUTH))
+            if request.full_url == EXPECTED_PROBES[1][1]:
+                return FakeResponse(CHATGPT_NORMAL)
+            return FakeResponse(status=204 if request.full_url == EXPECTED_PROBES[3][1] else 200)
 
-        with patch("urllib.request.urlopen", side_effect=fetch):
-            results = env_check.probe_all_services()
+        with patch("urllib.request.urlopen", side_effect=fetch) as request:
+            results = env_check.probe_all_services(timeout=30)
+        self.assertEqual(request.call_count, 5)
         self.assertEqual([result["name"] for result in results], [name for name, _ in services])
         self.assertTrue(all(result["status"] == STATUS_CLEAN for result in results))
+        self.assertTrue(all(result["finding"] is None for result in results))
+        self.assert_ai_score(results, 0)
 
     def test_probes_return_partial_results_at_deadline(self):
         release = Event()
-        services = (("quick", "https://quick.test"), ("slow", "https://slow.test"))
+        started = Event()
+        finished = Event()
+        chatgpt = EXPECTED_PROBES[1][1]
 
-        def probe(name, url, _timeout):
-            if name == "slow":
+        def fetch(request, *, timeout, context):
+            self.assertEqual(timeout, 0.3)
+            if request.full_url == chatgpt:
+                started.set()
                 release.wait(3)
-            return {"name": name, "url": url, "status": STATUS_CLEAN}
+                finished.set()
+                return FakeResponse(CHATGPT_NORMAL)
+            if request.full_url == EXPECTED_PROBES[0][1]:
+                raise HTTPError(request.full_url, 405, "Method Not Allowed", None, io.BytesIO(CLAUDE_METHOD_ERROR))
+            return FakeResponse(status=204 if request.full_url == EXPECTED_PROBES[3][1] else 200)
 
         try:
-            with patch.object(env_check, "probe_service", side_effect=probe):
-                results = env_check.probe_all_services(services, timeout=0.25)
-            self.assertEqual([item["status"] for item in results], [STATUS_CLEAN, STATUS_RISK])
+            with patch("urllib.request.urlopen", side_effect=fetch), patch.object(env_check, "_ssl_context"):
+                results = env_check.probe_all_services(timeout=0.3)
+            self.assertTrue(started.is_set())
+            self.assertFalse(finished.is_set(), "探针结果应在慢请求完成前返回")
+            self.assertEqual([item["name"] for item in results], [name for name, _ in EXPECTED_PROBES])
+            self.assertEqual([item["status"] for item in results], [STATUS_CLEAN, STATUS_RISK, *([STATUS_CLEAN] * 3)])
             self.assertEqual(results[1]["summary"], "连接超时")
+            self.assertIsNone(results[1]["finding"])
         finally:
             release.set()
+            if started.is_set():
+                self.assertTrue(finished.wait(1))
 
     def test_full_diagnostics_aggregates_offline_signals_and_rescores(self):
         v4, v6 = "8.8.8.8", "2001:4860::8888"
@@ -360,6 +547,10 @@ class EnvCheckTests(unittest.TestCase):
                 return FakeResponse(b'{"ip":"8.8.8.8","is_vpn":true}')
             if url.startswith("http://ip-api.com/"):
                 return FakeResponse(b'{"query":"8.8.8.8","status":"success","hosting":false}')
+            if url == EXPECTED_PROBES[0][1]:
+                raise HTTPError(url, 405, "Method Not Allowed", None, io.BytesIO(CLAUDE_METHOD_ERROR))
+            if url == EXPECTED_PROBES[1][1]:
+                return FakeResponse(CHATGPT_NORMAL)
             return FakeResponse(status=204)
 
         with patch("urllib.request.urlopen", side_effect=fetch) as requests, \
