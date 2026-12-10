@@ -22,7 +22,7 @@ from ..formatting import clip
 from ..reputation import SIGNALS, SOURCES, build_reputation
 from ..scanner import (SCAN_LIMIT, extract_ips_with_counts, filter_scan_entries,
                        is_local_ip, scan_ips_batch)
-from ..status import STATUS_CLEAN, STATUS_RISK, STATUS_WARN
+from ..status import STATUS_CLEAN, STATUS_IDLE, STATUS_RISK, STATUS_WARN
 from ..updater import (RELEASES_PAGE, UpdateCancelled, UpdateDestinationError, UpdateError,
                        check_for_update, discard_update_file, download_release_asset,
                        launch_windows_update, running_executable, stage_release_asset)
@@ -32,7 +32,7 @@ from ..win_browser_monitor import SUPPORTED as BROWSER_SUPPORTED
 from ..win_hotkey import SUPPORTED as HOTKEY_SUPPORTED
 from ..win_tray import SUPPORTED as TRAY_SUPPORTED
 from .theme import THEMES
-from .widgets import button, make_scrollable, run_background
+from .widgets import OrbitGauge, button, make_scrollable, run_background
 
 
 def _section_card(parent, p, title=None, right_builder=None):
@@ -69,26 +69,31 @@ class DiagnosticsTab:
         self.reputation = None
         self.probe_results = []
 
-        # 顶部总评 + 操作按钮
+        # 顶部总评 + Open Orbit 圆环仪表 + 操作按钮
         head = tk.Frame(self.frame, bg=p["bg"])
-        head.pack(fill="x", pady=(2, 4))
-        self.score_label = tk.Label(head, text="点击「重新体检」开始深度检测", bg=p["bg"],
+        head.pack(fill="x", pady=(2, 6))
+        self.diag_gauge = OrbitGauge(head, size=52, bg=p["bg"], palette=p)
+        self.diag_gauge.pack(side="left", padx=(0, 10))
+        score_col = tk.Frame(head, bg=p["bg"])
+        score_col.pack(side="left", fill="x", expand=True)
+        self.score_label = tk.Label(score_col, text="点击「重新体检」开始深度检测", bg=p["bg"],
                                     fg=p["fg"], font=app.f_ui_b, anchor="w")
-        self.score_label.pack(side="left")
+        self.score_label.pack(fill="x")
+        self.source_label = tk.Label(score_col, text="", bg=p["bg"], fg=p["muted"],
+                                     font=app.f_tiny, anchor="w")
+        self.source_label.pack(fill="x", pady=(2, 0))
         self.retest_btn = button(head, "重新体检", lambda: self.run(use_cache=False),
-                                 bg=p["accent"], fg=p["accent_fg"], font=app.f_ui_s, padx=10, pady=3)
+                                 bg=p["accent"], fg=p["accent_fg"], hover_bg=p["accent_hover"],
+                                 font=app.f_ui_s, padx=10, pady=4)
         self.retest_btn.pack(side="right")
         self.copy_btn = button(head, "复制报告", self.copy_report, bg=p["card2"], fg=p["fg"],
-                               hover_bg=p["hover"], font=app.f_ui_s, padx=10, pady=3)
+                               hover_bg=p["hover"], font=app.f_ui_s, padx=10, pady=4)
         self.copy_btn.pack(side="right", padx=(0, 6))
 
-        bar_bg = tk.Frame(self.frame, bg=p["card2"], height=5)
-        bar_bg.pack(fill="x", pady=(0, 4))
+        bar_bg = tk.Frame(self.frame, bg=p["card2"], height=3)
+        bar_bg.pack(fill="x", pady=(0, 8))
         bar_bg.pack_propagate(False)
-        self.bar_fill = tk.Frame(bar_bg, height=5)
-        self.source_label = tk.Label(self.frame, text="", bg=p["bg"], fg=p["muted"],
-                                     font=app.f_tiny, anchor="w")
-        self.source_label.pack(fill="x", pady=(0, 6))
+        self.bar_fill = tk.Frame(bar_bg, height=3)
 
         outer, self.canvas, content = make_scrollable(self.frame, p["bg"])
         outer.pack(fill="both", expand=True)
@@ -179,11 +184,13 @@ class DiagnosticsTab:
         env = self.env
         if self.risk is None:
             self.score_label.configure(text="未获取本机出口", fg=p["muted"])
+            self.diag_gauge.set_state(None, STATUS_IDLE)
             self.bar_fill.place_forget()
         else:
             c = self._status_color(self.risk["level"])
             self.score_label.configure(
                 text="综合风险：%d / 100 · %s" % (self.risk["score"], self.risk["label"]), fg=c)
+            self.diag_gauge.set_state(self.risk["score"], self.risk["level"])
             ratio = max(0.04, min(1.0, self.risk["score"] / 100.0))
             self.bar_fill.configure(bg=c)
             self.bar_fill.place(relx=0, rely=0, relwidth=ratio, relheight=1)
@@ -1017,13 +1024,14 @@ class SettingsTab:
         button(key_row, "清缓存", self._clear_cache, bg=p["card2"], fg=p["muted"],
                hover_bg=p["hover"], font=app.f_ui_s, padx=8, pady=3).pack(side="left", padx=(6, 0))
 
-        # 底部操作栏
+        # 底部操作栏（去掉与页脚重复的「新手引导」和重复状态条）
         button(buttons, "恢复默认", self.reset_defaults, bg=p["card2"], fg=p["muted"],
-               hover_bg=p["hover"], font=app.f_ui_s, padx=10, pady=4).pack(side="left")
-        button(buttons, "新手引导", app.open_guide, bg=p["card2"], fg=p["muted"],
-               hover_bg=p["hover"], font=app.f_ui_s, padx=10, pady=4).pack(side="left", padx=(6, 0))
+               hover_bg=p["hover"], font=app.f_ui_s, padx=12, pady=5).pack(side="left")
         button(buttons, "保存", self.save, bg=p["accent"], fg=p["accent_fg"],
-               font=app.f_ui_b, padx=18, pady=4).pack(side="right")
+               hover_bg=p["accent_hover"], font=app.f_ui_b, padx=20, pady=5).pack(side="right")
+
+        # 底部留白防滚动末行贴边裁切
+        tk.Frame(body, bg=p["bg"], height=12).pack(fill="x")
 
         self.refresh_summary()
         self._render_update_area()
@@ -1300,7 +1308,7 @@ class SettingsTab:
                 msg = " · ".join(confirm) + autostart_note
                 app.set_status(msg, app.palette["green_fg"])
                 if self.notice.winfo_exists():
-                    self.notice.configure(text=msg, fg=app.palette["green_fg"])
+                    self.notice.configure(text="")
             if self.live_summary.winfo_exists():
                 self.refresh_summary()
         else:

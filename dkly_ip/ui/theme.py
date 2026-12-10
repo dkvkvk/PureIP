@@ -1,74 +1,95 @@
+"""PureIP Gradient Tech Minimalism 统一设计系统（色板、语义状态与字体工厂）。"""
+
 import tkinter.font as tkfont
 
 
 THEME_ORDER = ("midnight", "snow", "violet")
 
+# Open Orbit 品牌与语义渐变端点
+BRAND_GRADIENT = ("#46DCF6", "#05BCA8")
+STATUS_GRADIENTS = {
+    "clean": ("#52E58C", "#09A965"),
+    "warn": ("#FCD34D", "#F59E0B"),
+    "risk": ("#FB7185", "#E11D48"),
+    "busy": ("#60A5FA", "#2563EB"),
+    "idle": ("#94A3B8", "#64748B"),
+}
+
 THEMES = {
     "midnight": {
         "name": "极光暗夜",
-        "bg": "#0f172a",
-        "card": "#1e293b",
-        "card2": "#273549",
-        "hover": "#334155",
-        "tab_bg": "#162033",
-        "accent_soft": "#172b46",
-        "line": "#334155",
-        "divider": "#2c3a4f",
-        "fg": "#f1f5f9",
-        "muted": "#94a3b8",
-        "dim": "#64748b",
-        "accent": "#38bdf8",
-        "accent_fg": "#082f49",
-        "green": "#10b981",
-        "green_fg": "#34d399",
-        "warn": "#f59e0b",
-        "warn_fg": "#fbbf24",
-        "red": "#f43f5e",
-        "blue": "#38bdf8",
+        "bg": "#0B0F17",
+        "card": "#131924",
+        "card2": "#1A2232",
+        "hover": "#232D42",
+        "tab_bg": "#0B0F17",
+        "accent_soft": "#0F2933",
+        "line": "#222B3D",
+        "divider": "#1E2636",
+        "fg": "#F8FAFC",
+        "muted": "#94A3B8",
+        "dim": "#64748B",
+        "accent": "#06B6D4",
+        "accent_hover": "#22D3EE",
+        "accent_fg": "#042F2E",
+        "brand_start": "#46DCF6",
+        "brand_end": "#05BCA8",
+        "green": "#10B981",
+        "green_fg": "#34D399",
+        "warn": "#F59E0B",
+        "warn_fg": "#FBBF24",
+        "red": "#F43F5E",
+        "blue": "#38BDF8",
     },
     "snow": {
         "name": "云白极简",
-        "bg": "#f1f5f9",
-        "card": "#ffffff",
-        "card2": "#f8fafc",
-        "hover": "#e2e8f0",
-        "tab_bg": "#e2e8f0",
-        "accent_soft": "#eff6ff",
-        "line": "#cbd5e1",
-        "divider": "#e2e8f0",
-        "fg": "#0f172a",
+        "bg": "#F8FAFC",
+        "card": "#FFFFFF",
+        "card2": "#F1F5F9",
+        "hover": "#E2E8F0",
+        "tab_bg": "#F8FAFC",
+        "accent_soft": "#ECFEFF",
+        "line": "#E2E8F0",
+        "divider": "#E2E8F0",
+        "fg": "#0F172A",
         "muted": "#475569",
-        "dim": "#94a3b8",
-        "accent": "#3b82f6",
-        "accent_fg": "#ffffff",
-        "green": "#10b981",
+        "dim": "#94A3B8",
+        "accent": "#0891B2",
+        "accent_hover": "#0E7490",
+        "accent_fg": "#FFFFFF",
+        "brand_start": "#22D3EE",
+        "brand_end": "#05BCA8",
+        "green": "#10B981",
         "green_fg": "#059669",
-        "warn": "#f59e0b",
-        "warn_fg": "#d97706",
-        "red": "#ef4444",
-        "blue": "#2563eb",
+        "warn": "#F59E0B",
+        "warn_fg": "#D97706",
+        "red": "#E11D48",
+        "blue": "#2563EB",
     },
     "violet": {
         "name": "暮紫微光",
-        "bg": "#13111c",
-        "card": "#1e1b2e",
-        "card2": "#2a2540",
-        "hover": "#363052",
-        "tab_bg": "#191627",
-        "accent_soft": "#282042",
-        "line": "#3b3459",
-        "divider": "#2f2947",
-        "fg": "#f3f0ff",
-        "muted": "#a79ec9",
-        "dim": "#706694",
-        "accent": "#a78bfa",
-        "accent_fg": "#1e1033",
-        "green": "#10b981",
-        "green_fg": "#34d399",
-        "warn": "#f59e0b",
-        "warn_fg": "#fbbf24",
-        "red": "#fb7185",
-        "blue": "#60a5fa",
+        "bg": "#0F0D18",
+        "card": "#171426",
+        "card2": "#201C34",
+        "hover": "#2B2645",
+        "tab_bg": "#0F0D18",
+        "accent_soft": "#231B3D",
+        "line": "#2A2442",
+        "divider": "#241F3A",
+        "fg": "#F5F3FF",
+        "muted": "#A79EC9",
+        "dim": "#6F6594",
+        "accent": "#8B5CF6",
+        "accent_hover": "#A78BFA",
+        "accent_fg": "#FFFFFF",
+        "brand_start": "#46DCF6",
+        "brand_end": "#8B5CF6",
+        "green": "#10B981",
+        "green_fg": "#34D399",
+        "warn": "#F59E0B",
+        "warn_fg": "#FBBF24",
+        "red": "#FB7185",
+        "blue": "#60A5FA",
     },
 }
 
@@ -83,6 +104,18 @@ def next_theme(name) -> str:
     except ValueError:
         return THEME_ORDER[0]
     return THEME_ORDER[(idx + 1) % len(THEME_ORDER)]
+
+
+def lerp_hex(c1: str, c2: str, t: float) -> str:
+    """在两个 #RRGGBB 颜色之间做线性插值（零依赖渐变渲染）。"""
+    t = max(0.0, min(1.0, float(t)))
+    r1, g1, b1 = int(c1[1:3], 16), int(c1[3:5], 16), int(c1[5:7], 16)
+    r2, g2, b2 = int(c2[1:3], 16), int(c2[3:5], 16), int(c2[5:7], 16)
+    return "#%02x%02x%02x" % (
+        int(r1 + (r2 - r1) * t),
+        int(g1 + (g2 - g1) * t),
+        int(b1 + (b2 - b1) * t),
+    )
 
 
 # 兼容旧模块直接导入常量（默认映射到极光暗夜）

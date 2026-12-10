@@ -29,7 +29,7 @@ from .dialogs import Dialogs
 from .geometry import restored_geometry, screen_bounds
 from .tabs import DiagnosticsTab, GuardTab, HistoryTab, ScannerTab, SettingsTab
 from .theme import font_factory, get_theme, next_theme
-from .widgets import CircleIcon, StatusDot, apply_window_shape, run_background, set_icon
+from .widgets import CircleIcon, OrbitGauge, StatusDot, apply_window_shape, run_background, set_icon
 
 
 ORB_SIZE = 58
@@ -225,11 +225,12 @@ class App(Dialogs):
                                  font=self.f_tiny, padx=4)
         self.ver_foot.pack(side="left")
 
-        # 顶部胶囊导航栏（统一单窗口多标签，不再弹出套娃小窗）
-        nav_wrap = tk.Frame(body, bg=p["tab_bg"], highlightthickness=1, highlightbackground=p["line"])
-        nav_wrap.pack(fill="x", pady=(0, 8))
+        # 顶部极简下划线导航栏（Linear / Vercel 风格，无厚重方框）
+        nav_wrap = tk.Frame(body, bg=p["bg"])
+        nav_wrap.pack(fill="x", pady=(0, 10))
         self.nav_wrap = nav_wrap
         self._nav_buttons = {}
+        self._nav_lines = {}
         nav_items = (
             ("home", "首页"),
             ("diag", "体检"),
@@ -240,13 +241,18 @@ class App(Dialogs):
         )
         for col, (tid, title) in enumerate(nav_items):
             nav_wrap.columnconfigure(col, weight=1)
-            lbl = tk.Label(nav_wrap, text=title, bg=p["tab_bg"], fg=p["muted"],
-                           font=self.f_ui_s, pady=5, cursor="hand2")
-            lbl.grid(row=0, column=col, sticky="ew", padx=2, pady=2)
+            cell = tk.Frame(nav_wrap, bg=p["bg"])
+            cell.grid(row=0, column=col, sticky="ew")
+            lbl = tk.Label(cell, text=title, bg=p["bg"], fg=p["muted"],
+                           font=self.f_ui_s, pady=6, cursor="hand2")
+            lbl.pack(fill="x")
+            line = tk.Frame(cell, bg=p["divider"], height=2)
+            line.pack(fill="x")
             lbl.bind("<Button-1>", lambda e, k=tid: self.switch_tab(k))
             lbl.bind("<Enter>", lambda e, k=tid, w=lbl: w.configure(fg=self.palette["fg"]) if self._active_tab != k else None)
             lbl.bind("<Leave>", lambda e, k=tid, w=lbl: w.configure(fg=self.palette["muted"]) if self._active_tab != k else None)
             self._nav_buttons[tid] = lbl
+            self._nav_lines[tid] = line
         self.btn_diag = self._nav_buttons["diag"]
         self.btn_scan = self._nav_buttons["scan"]
         self.btn_guard = self._nav_buttons["guard"]
@@ -317,6 +323,9 @@ class App(Dialogs):
 
         self.card_badge = CircleIcon(header, prefix="badge", bg=p["card"], level=STATUS_IDLE)
         self.card_badge.pack(side="left", padx=(0, 12), pady=2)
+
+        self.orbit_gauge = OrbitGauge(header, size=62, bg=p["card"], palette=p)
+        self.orbit_gauge.pack(side="right", padx=(10, 0))
 
         head_text = tk.Frame(header, bg=p["card"])
         head_text.pack(side="left", fill="both", expand=True)
@@ -454,7 +463,9 @@ class App(Dialogs):
         for lbl in self._foot_links:
             lbl.configure(bg=p["bg"], fg=p["muted"])
         self.ver_foot.configure(bg=p["bg"], fg=p["dim"])
-        self.nav_wrap.configure(bg=p["tab_bg"], highlightbackground=p["line"])
+        self.nav_wrap.configure(bg=p["bg"])
+        for cell in self.nav_wrap.winfo_children():
+            cell.configure(bg=p["bg"])
         self.page_host.configure(bg=p["bg"])
         self.home_page.configure(bg=p["bg"])
         self._refresh_nav_styles()
@@ -468,6 +479,7 @@ class App(Dialogs):
         self.card.configure(bg=p["card"], highlightbackground=p["line"])
         self.card_header.configure(bg=p["card"])
         self.card_badge.configure(bg=p["card"])
+        self.orbit_gauge.set_palette(p, bg=p["card"])
         self.head_text.configure(bg=p["card"])
         self.top_line.configure(bg=p["card"])
         self.verdict_line.configure(bg=p["card"])
@@ -495,10 +507,11 @@ class App(Dialogs):
         for tid, lbl in self._nav_buttons.items():
             active = tid == self._active_tab
             lbl.configure(
-                bg=p["accent"] if active else p["tab_bg"],
-                fg=p["accent_fg"] if active else p["muted"],
+                bg=p["bg"],
+                fg=p["fg"] if active else p["muted"],
                 font=self.f_ui_b if active else self.f_ui_s,
             )
+            self._nav_lines[tid].configure(bg=p["accent"] if active else p["divider"])
 
     def _get_or_create_tab(self, tab_id):
         if tab_id in self._tabs:
@@ -589,12 +602,13 @@ class App(Dialogs):
         h = self.root.winfo_height()
         if w < 10 or h < 10:
             return
-        shape = "circle" if self.collapsed else "round"
+        # Open Orbit 透明背景图标靠 transparentcolor 呈现，悬浮球模式无需硬裁切
+        shape = "none" if self.collapsed else "round"
         key = (shape, w, h)
         if key == self._shape_key:
             return
         self._shape_key = key
-        apply_window_shape(self.root, shape, w, h, radius=28)
+        apply_window_shape(self.root, shape, w, h, radius=24)
 
     def _orb_down(self, event):
         self._orb_press = (event.x_root, event.y_root, self.root.winfo_x(), self.root.winfo_y())
@@ -1112,6 +1126,7 @@ class App(Dialogs):
         self.busy = True
         self.set_status("正在检测本机出口…" if is_self else "查询中…", self.palette["accent"])
         self.card_badge.set_level(STATUS_BUSY)
+        self.orbit_gauge.set_state(None, STATUS_BUSY)
         self.status_strip.configure(bg=self.palette["accent"])
         if is_self:
             self.bar_badge.set_level(STATUS_BUSY)
@@ -1156,6 +1171,7 @@ class App(Dialogs):
         if result["kind"] == "error":
             self._set_mode_dns(False)
             self.card_badge.set_level(STATUS_RISK)
+            self.orbit_gauge.set_state(None, STATUS_RISK)
             self.status_strip.configure(bg=p["red"])
             if result.get("self_check"):
                 self.bar_badge.set_level(STATUS_RISK)
@@ -1209,6 +1225,7 @@ class App(Dialogs):
         self._set_mode_dns(False)
         self.status_strip.configure(bg=self._strip_color(level))
         self.card_badge.set_level(level)
+        self.orbit_gauge.set_state(assessment["score"], level)
         self.ip_label.configure(text=info.get("ip") or "—", fg=p["fg"])
         self.verdict_label.configure(
             text="%s · %d分" % (assessment["headline"], assessment["score"]),
@@ -1326,6 +1343,7 @@ class App(Dialogs):
         level = data["level"]
         color = self._level_color(level)
         self.card_badge.set_level(level)
+        self.orbit_gauge.set_state(data["score"], level)
         self.status_strip.configure(bg=self._strip_color(level))
         self.ip_label.configure(text=clip(data["host"], 34) or "网址检测", fg=color)
         self.verdict_label.configure(text="%s · %d分" % (data["headline"], data["score"]),

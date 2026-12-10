@@ -7,7 +7,7 @@ import threading
 from pathlib import Path
 from queue import Empty, Queue
 
-from .status import STATUS_CLEAN, STATUS_RISK, STATUS_WARN
+from .status import STATUS_BUSY, STATUS_CLEAN, STATUS_IDLE, STATUS_RISK, STATUS_WARN
 from .winapi import bind
 
 
@@ -77,6 +77,8 @@ def resolve_icon_path(level=None) -> str:
         STATUS_CLEAN: base / "assets" / "icon_clean.ico",
         STATUS_WARN: base / "assets" / "icon_warn.ico",
         STATUS_RISK: base / "assets" / "icon_risk.ico",
+        STATUS_BUSY: base / "assets" / "icon_busy.ico",
+        STATUS_IDLE: base / "assets" / "icon_idle.ico",
     }
     candidate = mapping.get(level)
     if candidate is not None and candidate.is_file():

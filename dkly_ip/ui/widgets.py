@@ -8,7 +8,8 @@ from queue import Empty, Queue
 from ..status import STATUS_BUSY, STATUS_CLEAN, STATUS_IDLE, STATUS_RISK, STATUS_WARN
 from ..win_tray import resolve_icon_path
 from ..winapi import bind
-from .theme import ACCENT, CARD, CARD2, DIM, GREEN, LINE, MUTED, RED
+from .theme import (ACCENT, BRAND_GRADIENT, CARD, CARD2, DIM, GREEN, LINE, MUTED, RED,
+                    STATUS_GRADIENTS, lerp_hex)
 
 
 def button(parent, text, command, *, bg, fg, font, padx=12, pady=5,
@@ -167,7 +168,7 @@ class CircleIcon(tk.Label):
         self.set_level(level)
 
     def _get_image(self, level):
-        key = level if level in (STATUS_CLEAN, STATUS_WARN, STATUS_RISK) else STATUS_IDLE
+        key = level if level in (STATUS_CLEAN, STATUS_WARN, STATUS_RISK, STATUS_BUSY) else STATUS_IDLE
         if key not in self._images:
             path = resolve_asset_path("%s_%s.png" % (self._prefix, key))
             if path:
@@ -191,6 +192,99 @@ class CircleIcon(tk.Label):
             fg = {STATUS_CLEAN: GREEN, STATUS_WARN: ACCENT, STATUS_RISK: RED,
                   STATUS_BUSY: ACCENT}.get(level, MUTED)
             self.configure(image="", text=sym, fg=fg)
+
+
+class OrbitGauge(tk.Canvas):
+    """Open Orbit 开放式渐变圆环风险分仪表（270° 开口圆环 + 检测态平滑旋转动效）。"""
+
+    def __init__(self, parent, size=62, bg=CARD, palette=None):
+        super().__init__(parent, width=size, height=size, bg=bg, bd=0, highlightthickness=0)
+        self._size = size
+        self._palette = palette or {}
+        self._score = None
+        self._level = STATUS_IDLE
+        self._angle = 45
+        self._spin_job = None
+        self._draw()
+
+    def set_palette(self, palette, bg=None):
+        self._palette = palette or {}
+        if bg is not None:
+            self.configure(bg=bg)
+        self._draw()
+
+    def set_state(self, score, level=STATUS_IDLE):
+        self._score = score
+        self._level = level or STATUS_IDLE
+        if self._level == STATUS_BUSY:
+            self._start_spin()
+        else:
+            self._stop_spin()
+            self._draw()
+
+    def _start_spin(self):
+        if self._spin_job is not None:
+            return
+        self._tick_spin()
+
+    def _stop_spin(self):
+        if self._spin_job is not None:
+            try:
+                self.after_cancel(self._spin_job)
+            except tk.TclError:
+                pass
+            self._spin_job = None
+
+    def _tick_spin(self):
+        if not self.winfo_exists():
+            self._spin_job = None
+            return
+        self._angle = (self._angle - 24) % 360
+        self._draw()
+        self._spin_job = self.after(70, self._tick_spin)
+
+    def _draw(self):
+        self.delete("all")
+        s = self._size
+        pad = 6
+        w = max(5, s // 11)
+        p = self._palette
+        track = p.get("line", LINE)
+        fg = p.get("fg", "#F8FAFC")
+        dim = p.get("dim", DIM)
+
+        # 270° 开放式底轨（右侧 90° 开口，呼应 Open Orbit 品牌符号）
+        self.create_arc(pad, pad, s - pad, s - pad, start=45, extent=270,
+                        style="arc", outline=track, width=w)
+
+        c1, c2 = STATUS_GRADIENTS.get(self._level, BRAND_GRADIENT)
+        if self._level == STATUS_BUSY:
+            segs = 10
+            span = 110.0 / segs
+            for i in range(segs):
+                col = lerp_hex(c1, c2, i / max(1, segs - 1))
+                self.create_arc(pad, pad, s - pad, s - pad,
+                                start=self._angle + i * span, extent=span + 1.5,
+                                style="arc", outline=col, width=w)
+            self.create_text(s / 2, s / 2, text="…", fill=c1, font=("Consolas", 13, "bold"))
+            return
+
+        if self._score is not None:
+            ratio = max(0.06, min(1.0, float(self._score) / 100.0))
+            total_ext = 270.0 * ratio
+            segs = max(6, int(total_ext / 14))
+            step = total_ext / segs
+            for i in range(segs):
+                col = lerp_hex(c1, c2, i / max(1, segs - 1))
+                self.create_arc(pad, pad, s - pad, s - pad,
+                                start=45 + i * step, extent=step + 1.2,
+                                style="arc", outline=col, width=w)
+            self.create_text(s / 2, s / 2 - 4, text="%d" % int(self._score),
+                             fill=fg, font=("Consolas", 13, "bold"))
+            self.create_text(s / 2, s / 2 + 11, text="风险分",
+                             fill=dim, font=("Microsoft YaHei UI", 7))
+        else:
+            self.create_text(s / 2, s / 2, text="—", fill=dim, font=("Consolas", 12, "bold"))
 
 
 def run_background(root, window, work, done, *, daemon=True):
