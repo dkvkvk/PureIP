@@ -216,7 +216,8 @@ class WindowsDesktopTests(unittest.TestCase):
         info = {"ip": "52.198.73.11", "asn": 16509, "org": "Amazon.com, Inc.", "cc": "JP"}
         app._render({"kind": "ip", "query": "", "data": info, "self_check": True})
         self.assertEqual(app.orb_icon.level, "warn")
-        evidence = build_reputation(info, dnsbl=_dnsbl_summary(5, ("Spamhaus", "PSBL")))
+        evidence = dict(build_reputation(info, dnsbl=_dnsbl_summary(5, ("Spamhaus", "PSBL"))),
+                        ptr="ec2-52-198-73-11.compute.amazonaws.com", ptr_type="datacenter")
         env = check_environment(info, local_offset=0, sys_locale="en-US")
         score = assess_ip(info, env, evidence)
         completed = {"risk": score, "reputation": evidence, "env": env, "probes": []}

@@ -159,7 +159,13 @@ class DiagnosticsTab:
                              "AS%d" % rep["asn"] if rep["asn"] else "", rep["line_label"]) if x]
         if parts:
             ip_line += " · " + " / ".join(parts)
-        ptr_text = (rep["ptr"] + "（%s）" % rep["ptr_label"]) if rep["ptr"] else "无 PTR 或反解超时"
+        ptr = rep.get("ptr") or ""
+        ptr_names = {
+            "datacenter": "机房特征", "residential": "住宅/宽带特征",
+            "mobile": "移动网络特征", "unknown": "特征未知", "none": "无可用 PTR",
+        }
+        ptr_kind = ptr_names.get(rep.get("ptr_type"), "特征未知")
+        ptr_text = ("%s（%s）" % (ptr, ptr_kind)) if ptr else ptr_kind
         signals = [
             "%s %d/%d" % (label, rep["signals"][flag]["hits"], rep["signals"][flag]["reported"])
             for flag, label in SIGNALS.items()
