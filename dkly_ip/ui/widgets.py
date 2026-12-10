@@ -163,9 +163,10 @@ class CircleIcon(tk.Label):
             self.configure(image="", text=sym, fg=fg)
 
 
-def run_background(root, window, work, done):
+def run_background(root, window, work, done, *, daemon=True):
     """把线程的结果交给 Tk 主线程，窗口关闭后丢弃结果。"""
     results = Queue()
+    poll_id = None
 
     def run():
         try:
@@ -174,14 +175,23 @@ def run_background(root, window, work, done):
             results.put((None, exc))
 
     def poll():
+        nonlocal poll_id
+        poll_id = None
         if not window.winfo_exists():
             return
         try:
             value, error = results.get_nowait()
         except Empty:
-            root.after(25, poll)
+            poll_id = root.after(25, poll)
         else:
             done(value, error)
 
-    threading.Thread(target=run, daemon=True).start()
-    root.after(25, poll)
+    def stop_polling():
+        nonlocal poll_id
+        if poll_id is not None:
+            root.after_cancel(poll_id)
+            poll_id = None
+
+    threading.Thread(target=run, daemon=daemon).start()
+    poll_id = root.after(25, poll)
+    return stop_polling

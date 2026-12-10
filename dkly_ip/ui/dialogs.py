@@ -4,7 +4,7 @@ import threading
 import tkinter as tk
 import webbrowser
 from datetime import datetime
-from tkinter import filedialog
+from tkinter import filedialog, messagebox
 
 from .. import __version__
 from ..api import ApiError, clear_cache, lookup_ip
@@ -20,7 +20,9 @@ from ..reputation import SIGNALS, SOURCES, build_reputation
 from ..scanner import (SCAN_LIMIT, extract_ips_with_counts, filter_scan_entries,
                        is_local_ip, scan_ips_batch)
 from ..status import STATUS_CLEAN, STATUS_RISK, STATUS_WARN
-from ..updater import (RELEASES_PAGE, UpdateError, check_for_update, download_release_asset)
+from ..updater import (RELEASES_PAGE, UpdateCancelled, UpdateDestinationError, UpdateError,
+                       check_for_update, discard_update_file, download_release_asset, launch_windows_update,
+                       running_executable, stage_release_asset)
 from ..validate import parse_bulk_input
 from ..web_guard import whitelist_domains
 from ..win_browser_monitor import SUPPORTED as BROWSER_SUPPORTED
@@ -1006,7 +1008,7 @@ class Dialogs:
         refresh()
 
     def open_update_dialog(self, initial_info=None):
-        """检查 GitHub Releases 更新、查看更新说明并一键下载新版 EXE。"""
+        """检查更新、下载校验并交接 Windows 绿色版的原地替换。"""
         left, top, right, bottom = screen_bounds(self.root)
         size = (min(520, right - left - 16), min(420, bottom - top - 24))
         win = self._make_dialog("检查更新", size, (24, 24))
@@ -1016,6 +1018,10 @@ class Dialogs:
 
         foot = tk.Frame(win, bg=p["bg"])
         foot.pack(side="bottom", fill="x", padx=16, pady=(8, 14))
+        check_row = tk.Frame(foot, bg=p["bg"])
+        check_row.pack(fill="x")
+        download_row = tk.Frame(foot, bg=p["bg"])
+        download_row.pack(fill="x", pady=(6, 0))
 
         head = tk.Frame(win, bg=p["bg"])
         head.pack(fill="x", padx=16, pady=(14, 4))
@@ -1042,7 +1048,9 @@ class Dialogs:
         notes.pack(side="left", fill="both", expand=True)
         notes.configure(yscrollcommand=scroll.set, state="disabled")
 
-        state = {"info": initial_info}
+        executable = running_executable()
+        state = {"info": initial_info, "download": None, "checking": False, "stop_check_poll": None}
+        stage_lock = threading.Lock()
 
         def set_notes(text):
             notes.configure(state="normal")
@@ -1052,67 +1060,77 @@ class Dialogs:
 
         def render_info(info):
             state["info"] = info
+            self._latest_update = info if info["has_update"] else None
+            self._show_update_badge(self._latest_update)
             if info["has_update"]:
-                self._latest_update = info
-                self._show_update_badge(info)
                 ver_badge.configure(text="v%s → v%s" % (info["current"], info["latest"]),
                                     fg=p["green_fg"])
                 summary_lbl.configure(text="发现新版本 PureIP v%s" % info["latest"], fg=p["green_fg"])
                 body = info["notes"] or "该版本未填写发布说明，可点击下方按钮下载或打开发布页查看。"
                 set_notes(body)
-                dl_btn.configure(state="normal")
-                ignore_btn.configure(state="normal")
             else:
-                self._show_update_badge(None)
                 ver_badge.configure(text="当前 v%s" % info["current"], fg=p["muted"])
                 summary_lbl.configure(text="当前已是最新版本（v%s）" % info["current"], fg=p["accent"])
                 set_notes("最新正式版：v%s\n\n%s" % (
                     info["latest"], info["notes"] or "暂无更多更新说明。"))
-                dl_btn.configure(state="disabled")
-                ignore_btn.configure(state="disabled")
+            refresh_buttons()
+
+        def refresh_buttons():
+            active = state["download"]
+            checking = state["checking"]
+            info = state["info"] or {}
+            available = not (active or checking) and info.get("has_update") and info.get("download_url")
+            dl_btn.configure(state="normal" if available else "disabled")
+            if install_btn is not None:
+                install_btn.configure(state="normal" if available else "disabled")
+            ignore_btn.configure(state="normal" if available else "disabled")
+            recheck_btn.configure(state="disabled" if active or checking else "normal")
+            cancel_btn.configure(state="normal" if active and not active["cancel"].is_set() else "disabled")
 
         def run_check():
-            recheck_btn.configure(state="disabled")
-            dl_btn.configure(state="disabled")
-            ignore_btn.configure(state="disabled")
+            state["checking"] = True
+            refresh_buttons()
             summary_lbl.configure(text="正在检查最新版本…", fg=p["accent"])
 
             def done(info, error):
-                recheck_btn.configure(state="normal")
+                state["checking"] = False
                 if error is not None:
                     msg = str(error) if isinstance(error, UpdateError) else "检查更新失败：%s" % error
                     summary_lbl.configure(text=msg, fg=p["red"])
                     set_notes("请确认网络连接正常，或点击「打开发布页」在浏览器查看最新版本。")
+                    refresh_buttons()
                     return
                 render_info(info)
 
-            run_background(self.root, win, check_for_update, done)
+            state["stop_check_poll"] = run_background(self.root, win, check_for_update, done)
 
-        def download_update():
+        def download_update(*, install=False, choose_other=False):
             info = state.get("info")
-            if not info or not info.get("download_url"):
+            if not info or not info.get("download_url") or state["download"]:
                 return
-            default_dir = os.path.dirname(sys.executable) if getattr(sys, "frozen", False) else ""
-            path = filedialog.asksaveasfilename(
-                parent=win,
-                title="保存新版 PureIP",
-                initialdir=default_dir or None,
-                initialfile="PureIP-v%s.exe" % info["latest"],
-                defaultextension=".exe",
-                filetypes=[("可执行文件", "*.exe"), ("所有文件", "*.*")],
-            )
-            if not path:
-                return
-            dl_btn.configure(state="disabled", text="下载中…")
-            recheck_btn.configure(state="disabled")
+            path = None
+            if not install:
+                default_dir = os.path.dirname(executable) if executable and not choose_other else None
+                path = filedialog.asksaveasfilename(
+                    parent=win, title="另存新版 PureIP" if choose_other else "保存新版 PureIP",
+                    initialdir=default_dir, initialfile="PureIP-v%s.exe" % info["latest"],
+                    defaultextension=".exe", filetypes=[("可执行文件", "*.exe"), ("所有文件", "*.*")],
+                )
+                if not path:
+                    return
+                if executable and os.path.normcase(os.path.realpath(path)) == os.path.normcase(os.path.realpath(executable)):
+                    summary_lbl.configure(text="请另存为其他文件，原地更新请用「一键更新并重启」", fg=p["warn_fg"])
+                    return
+            transfer = {"cancel": threading.Event(), "progress": None, "stage": None, "timer": None}
+            state["download"] = transfer
+            refresh_buttons()
             summary_lbl.configure(text="正在下载 v%s…" % info["latest"], fg=p["accent"])
 
-            def on_prog(downloaded, total):
-                if not win.winfo_exists():
+            def show_progress():
+                if transfer["cancel"].is_set():
                     return
-                def ui():
-                    if not win.winfo_exists():
-                        return
+                if transfer["progress"] is not None:
+                    downloaded, total = transfer["progress"]
                     if total > 0:
                         ratio = min(1.0, downloaded / float(total))
                         prog_fill.place(x=0, y=0, relwidth=ratio, relheight=1.0)
@@ -1126,28 +1144,84 @@ class Dialogs:
                             text="正在下载 v%s… %.1f MB" % (info["latest"], downloaded / 1048576.0),
                             fg=p["accent"],
                         )
-                self.root.after(0, ui)
+                transfer["timer"] = win.after(100, show_progress)
+
+            def on_prog(downloaded, total):
+                transfer["progress"] = (downloaded, total)
+
+            def work():
+                options = {"progress_cb": on_prog, "cancel_event": transfer["cancel"],
+                           "checksum_required": bool(info.get("checksum_required"))}
+                if not install:
+                    return download_release_asset(info["download_url"], path, **options)
+                staged = stage_release_asset(info["download_url"], executable, **options)
+                with stage_lock:
+                    if not transfer["cancel"].is_set():
+                        transfer["stage"] = staged
+                        return staged
+                discard_update_file(staged)
+                raise UpdateCancelled("已取消下载")
 
             def done(saved_path, error):
+                if transfer["timer"] is not None:
+                    win.after_cancel(transfer["timer"])
                 prog_fill.place_forget()
-                recheck_btn.configure(state="normal")
-                dl_btn.configure(state="normal", text="下载新版 EXE")
-                if error is not None:
+                state["download"] = None
+                refresh_buttons()
+                if isinstance(error, UpdateCancelled) or (transfer["cancel"].is_set() and (error or install)):
+                    summary_lbl.configure(text="已取消下载", fg=p["muted"])
+                elif install and isinstance(error, UpdateDestinationError):
+                    summary_lbl.configure(text="当前程序目录不可写，请另存新版 EXE", fg=p["warn_fg"])
+                    download_update(choose_other=True)
+                elif error is not None:
                     summary_lbl.configure(text=str(error), fg=p["red"])
-                    return
-                summary_lbl.configure(text="已下载至：%s" % clip(saved_path, 48), fg=p["green_fg"])
-                self.set_status("新版 PureIP 已下载完成", p["green_fg"])
-                if sys.platform == "win32":
+                elif install:
                     try:
-                        os.startfile(os.path.dirname(os.path.abspath(saved_path)))
-                    except OSError:
-                        pass
+                        launch_windows_update(executable, saved_path)
+                    except UpdateError as exc:
+                        discard_update_file(saved_path)
+                        summary_lbl.configure(text=str(exc), fg=p["red"])
+                    else:
+                        transfer["stage"] = None
+                        self.quit()
+                else:
+                    summary_lbl.configure(text="已下载至：%s" % clip(saved_path, 48), fg=p["green_fg"])
+                    self.set_status("新版 PureIP 已下载完成", p["green_fg"])
+                    if sys.platform == "win32":
+                        try:
+                            os.startfile(os.path.dirname(os.path.abspath(saved_path)))
+                        except OSError:
+                            pass
 
-            run_background(
-                self.root, win,
-                lambda: download_release_asset(info["download_url"], path, progress_cb=on_prog),
-                done,
-            )
+            show_progress()
+            # 主窗口退出时也让下载线程运行清理逻辑。
+            transfer["stop_poll"] = run_background(self.root, win, work, done, daemon=False)
+
+        def cancel_download():
+            transfer = state["download"]
+            if transfer is None:
+                return
+            with stage_lock:
+                transfer["cancel"].set()
+                staged, transfer["stage"] = transfer["stage"], None
+            discard_update_file(staged)
+            if transfer["timer"] is not None:
+                win.after_cancel(transfer["timer"])
+                transfer["timer"] = None
+
+        def cancel_from_button():
+            cancel_download()
+            refresh_buttons()
+            summary_lbl.configure(text="正在取消下载并清理临时文件…", fg=p["muted"])
+
+        def on_destroy(event):
+            if event.widget is win:
+                cancel_download()
+                transfer = state["download"]
+                if transfer and transfer.get("stop_poll"):
+                    transfer["stop_poll"]()
+                if state["stop_check_poll"]:
+                    state["stop_check_poll"]()
 
         def open_release_page():
             info = state.get("info") or {}
@@ -1156,21 +1230,34 @@ class Dialogs:
         def ignore_this_version():
             info = state.get("info")
             if info and info.get("latest"):
-                self._save_config(dict(self.cfg, ignored_update_version=info["latest"]))
+                if not self._save_config(dict(self.cfg, ignored_update_version=info["latest"])):
+                    summary_lbl.configure(text="无法保存忽略设置，请重试", fg=p["red"])
+                    return
+                self._latest_update = None
                 self._show_update_badge(None)
                 self.set_status("已忽略 v%s 更新提示" % info["latest"], p["muted"])
             win.destroy()
 
-        recheck_btn = button(foot, "重新检查", run_check, bg=p["card2"], fg=p["fg"],
+        win.bind("<Destroy>", on_destroy, add="+")
+        recheck_btn = button(check_row, "重新检查", run_check, bg=p["card2"], fg=p["fg"],
                              font=self.f_ui_s, padx=10, pady=4)
         recheck_btn.pack(side="left")
-        button(foot, "打开发布页", open_release_page, bg=p["card2"], fg=p["muted"],
+        button(check_row, "打开发布页", open_release_page, bg=p["card2"], fg=p["muted"],
                font=self.f_ui_s, padx=10, pady=4).pack(side="left", padx=(6, 0))
-        ignore_btn = button(foot, "忽略此版", ignore_this_version, bg=p["card2"], fg=p["muted"],
+        ignore_btn = button(check_row, "忽略此版", ignore_this_version, bg=p["card2"], fg=p["muted"],
                             font=self.f_ui_s, padx=8, pady=4)
         ignore_btn.pack(side="left", padx=(6, 0))
-        dl_btn = button(foot, "下载新版 EXE", download_update, bg=p["accent"], fg=p["accent_fg"],
-                        font=self.f_ui_b, padx=12, pady=4)
+        cancel_btn = button(download_row, "取消下载", cancel_from_button, bg=p["card2"], fg=p["muted"],
+                            font=self.f_ui_s, padx=8, pady=4)
+        cancel_btn.pack(side="left")
+        install_btn = None
+        if executable:
+            install_btn = button(download_row, "一键更新并重启", lambda: download_update(install=True),
+                                 bg=p["accent"], fg=p["accent_fg"], font=self.f_ui_b, padx=8, pady=4)
+            install_btn.pack(side="right")
+        dl_btn = button(download_row, "仅下载安装包" if executable else "下载新版 EXE", download_update,
+                        bg=p["card2"] if executable else p["accent"], fg=p["fg"] if executable else p["accent_fg"],
+                        font=self.f_ui_s, padx=8, pady=4)
         dl_btn.pack(side="right")
 
         if initial_info is not None:
@@ -1206,9 +1293,10 @@ class Dialogs:
 
         def refresh_live_summary():
             mode_txt = "带 Key 模式" if (self.cfg.get("api_key") or "").strip() else "免 Key 极速模式"
-            hk_txt = "快捷键已启用" if (HOTKEY_SUPPORTED and global_hotkey_enabled(self.cfg)) else "快捷键已关闭"
-            guard_txt = ("护盾运行中" if self._web_monitor.active else "护盾已开启") if (
-                BROWSER_SUPPORTED and web_guard_enabled(self.cfg)) else "护盾已暂停"
+            hk_txt = "快捷键已启用" if self._hotkey_poll is not None else (
+                "快捷键未注册" if HOTKEY_SUPPORTED and global_hotkey_enabled(self.cfg) else "快捷键已关闭")
+            guard_txt = ("护盾运行中" if self._web_monitor.active else "护盾已开启，等待启动") if (
+                BROWSER_SUPPORTED and web_guard_enabled(self.cfg)) else ("护盾已暂停" if BROWSER_SUPPORTED else "护盾手动检测")
             auto_txt = "开机自启：开" if (AUTOSTART_SUPPORTED and is_autostart_enabled()) else "开机自启：关"
             wl_cnt = len(whitelist_domains(self.cfg.get("web_guard_whitelist", ())))
             live_summary.configure(
@@ -1283,8 +1371,9 @@ class Dialogs:
             run_background(self.root, win, lambda: lookup_ip("8.8.8.8", key), done)
 
         def do_clear_cache():
-            clear_cache()
-            notice.configure(text="已清空 10 分钟查询缓存，下次查询将实时拉取最新数据", fg=p["green_fg"])
+            if messagebox.askyesno("清缓存", "确定清空本次运行的 IP 和 DNS 查询缓存吗？", parent=win):
+                clear_cache()
+                notice.configure(text="已清空 10 分钟查询缓存，下次查询将实时拉取最新数据", fg=p["green_fg"])
 
         test = button(key_row, "测试", test_key, bg=p["card2"], fg=p["fg"],
                       font=self.f_ui_s, padx=10, pady=3)
@@ -1384,6 +1473,7 @@ class Dialogs:
             global_hotkey.set(True)
             auto_shrink_orb.set(True)
             close_to_tray.set(False)
+            autostart_var.set(False)
             auto_check_self.set(True)
             alert_on_risk.set(True)
             web_guard.set(True)

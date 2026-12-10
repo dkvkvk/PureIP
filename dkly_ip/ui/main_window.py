@@ -740,11 +740,12 @@ class App(Dialogs):
         run_background(self.root, self.root, check_for_update, done)
 
     def _show_update_badge(self, info):
-        if info and info.get("has_update"):
+        if info and info.get("has_update") and info["latest"] != ignored_update_version(self.cfg):
             self.btn_update.configure(text="↑ v%s" % info["latest"])
             if not self.btn_update.winfo_ismapped():
                 self.btn_update.pack(side="right", fill="y", padx=(0, 2))
         else:
+            self.btn_update.configure(text="")
             self.btn_update.pack_forget()
 
     def _run_next_launch_query(self):

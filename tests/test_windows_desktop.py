@@ -2,6 +2,7 @@ import json
 import os
 import sys
 import tempfile
+import threading
 import time
 import tkinter as tk
 import unittest
@@ -12,7 +13,13 @@ from dkly_ip import config, win_hotkey
 from dkly_ip.env_check import check_environment
 from dkly_ip.reputation import _dnsbl_summary, build_reputation
 from dkly_ip.status import STATUS_CLEAN, assess_ip
+from dkly_ip.updater import RELEASES_PAGE, UpdateCancelled, UpdateDestinationError
 from dkly_ip.ui.main_window import App
+from dkly_ip.ui.theme import THEMES
+
+
+UPDATE = {"current": "2.7.0", "latest": "2.8.0", "has_update": True, "notes": "offline fixture",
+          "html_url": RELEASES_PAGE + "/tag/v2.8.0", "download_url": RELEASES_PAGE + "/download/v2.8.0/PureIP.exe"}
 
 
 @unittest.skipUnless(sys.platform == "win32", "需要真实 Windows 桌面")
@@ -21,6 +28,9 @@ class WindowsDesktopTests(unittest.TestCase):
         guard = patch("dkly_ip.ui.main_window.BrowserMonitor.configure")
         guard.start()
         self.addCleanup(guard.stop)
+        network = patch("urllib.request.urlopen", side_effect=AssertionError("Desktop tests must remain offline"))
+        network.start()
+        self.addCleanup(network.stop)
         profile = tempfile.TemporaryDirectory()
         self.addCleanup(profile.cleanup)
         env = patch.dict(os.environ, {"APPDATA": profile.name})
@@ -35,6 +45,30 @@ class WindowsDesktopTests(unittest.TestCase):
         self.addCleanup(app.stop_global_hotkey)
         root.update()
         return app
+
+    def wait_for(self, root, predicate):
+        deadline = time.monotonic() + 3
+        while not predicate() and time.monotonic() < deadline:
+            root.update()
+            time.sleep(0.01)
+        self.assertTrue(predicate())
+
+    @staticmethod
+    def labels(parent):
+        for child in parent.winfo_children():
+            if isinstance(child, tk.Label):
+                yield child.cget("text")
+            yield from WindowsDesktopTests.labels(child)
+
+    @staticmethod
+    def startup_check_now(app):
+        after = app.root.after
+
+        def accelerate(ms, callback, *args):
+            return after(0 if callback == app._check_update_silently else ms, callback, *args)
+
+        with patch.object(app.root, "after", side_effect=accelerate):
+            app.handle_launch([], initial=True)
 
     @staticmethod
     def destroy(root):
@@ -254,4 +288,162 @@ class WindowsDesktopTests(unittest.TestCase):
         self.find_widget(settings, tk.Button, "保存").invoke()
         self.assertIs(config.load_config()["web_guard_enabled"], False)
         self.assertIsNone(app._web_poll)
+        app.quit()
+
+    @patch.object(win_hotkey, "VIRTUAL_KEY", 0x87)
+    def test_grouped_settings_state_theme_reset_cache_and_high_dpi_footer(self):
+        key = "grouped-settings-test-key"
+        config.save_config({"api_key": key, "global_hotkey": False, "web_guard_enabled": False,
+                            "web_guard_whitelist": ["test.example"], "theme": "midnight",
+                            "clipboard_hint": False, "monitor_interval": 300})
+        app = self.start_app()
+        app.root.tk.call("tk", "scaling", 2.0)
+        with patch("dkly_ip.ui.dialogs.screen_bounds", return_value=(0, 0, 520, 430)), \
+                patch("dkly_ip.ui.dialogs.is_autostart_enabled", return_value=False):
+            app.open_settings()
+            dialog = app._dialogs["设置"]
+            app.root.update()
+            self.assertIn("PureIP 设置 · 当前生效状态", list(self.labels(dialog)))
+            summary = next(text for text in self.labels(dialog) if "带 Key 模式" in text)
+            for phrase in ("快捷键已关闭", "护盾已暂停", "白名单 1", "开机自启：关"):
+                self.assertIn(phrase, summary)
+            canvas = self.find_widget(dialog, tk.Canvas)
+            self.assertLess(canvas.yview()[1], 1)
+            canvas.yview_moveto(1)
+            app.root.update()
+            self.assertGreater(canvas.yview()[0], 0)
+            for name in ("保存", "取消", "恢复默认"):
+                action = self.find_widget(dialog, tk.Button, name)
+                self.assertTrue(action.winfo_ismapped())
+                self.assertLessEqual(action.winfo_rooty() + action.winfo_height(),
+                                     dialog.winfo_rooty() + dialog.winfo_height())
+                self.assertLessEqual(action.winfo_rootx() + action.winfo_width(),
+                                     dialog.winfo_rootx() + dialog.winfo_width())
+            canvas.yview_moveto(0)
+            cache = self.find_widget(dialog, tk.Button, "清缓存")
+            with patch("dkly_ip.ui.dialogs.messagebox.askyesno", side_effect=[False, True]) as confirm, \
+                    patch("dkly_ip.ui.dialogs.clear_cache") as clear:
+                cache.invoke()
+                clear.assert_not_called()
+                cache.invoke()
+                clear.assert_called_once()
+                self.assertEqual(confirm.call_count, 2)
+            self.assertTrue(any("已清空" in label for label in self.labels(dialog)))
+
+            self.find_widget(dialog, tk.Radiobutton, THEMES["snow"]["name"]).invoke()
+            self.find_widget(dialog, tk.Button, "保存").invoke()
+            self.assertEqual(app.theme_id, "snow")
+            self.assertEqual(app.root.cget("bg"), THEMES["snow"]["bg"])
+            self.assertEqual(config.load_config()["theme"], "snow")
+
+            app.open_settings()
+            dialog = app._dialogs["设置"]
+            self.find_widget(dialog, tk.Button, "恢复默认").invoke()
+            self.assertEqual(self.find_widget(dialog, tk.Entry).get(), key)
+            self.assertEqual(config.load_config()["theme"], "snow")
+            self.find_widget(dialog, tk.Button, "保存").invoke()
+        saved = config.load_config()
+        self.assertEqual((saved["theme"], app.theme_id), ("midnight", "midnight"))
+        self.assertEqual(saved["monitor_interval"], 0)
+        self.assertTrue(saved["clipboard_hint"])
+        self.assertTrue(saved["web_guard_enabled"])
+        self.assertEqual(saved["api_key"], key)
+        self.assertEqual(saved["web_guard_whitelist"], ["test.example"])
+        self.assertIn("api_key_dpapi", self.path.read_text(encoding="utf-8"))
+        app.quit()
+
+    def test_startup_update_notifies_and_ignoring_version_survives_restart(self):
+        config.save_config({"global_hotkey": False, "auto_check_self": False,
+                            "web_guard_enabled": False, "onboarding_done": True})
+        app = self.start_app()
+        with patch("dkly_ip.ui.main_window.check_for_update", return_value=UPDATE) as check, \
+                patch.object(app._tray, "notify") as notify:
+            self.startup_check_now(app)
+            self.wait_for(app.root, lambda: notify.called)
+            self.assertEqual(app.btn_update.cget("text"), "↑ v2.8.0")
+            self.assertTrue(app.btn_update.winfo_ismapped())
+            self.assertIn("v2.8.0", notify.call_args.args[0])
+            check.assert_called_once()
+        app.open_update_dialog(app._latest_update)
+        dialog = app._dialogs["检查更新"]
+        self.find_widget(dialog, tk.Button, "忽略此版").invoke()
+        app.root.update()
+        self.assertEqual(config.load_config()["ignored_update_version"], "2.8.0")
+        self.assertFalse(app.btn_update.winfo_ismapped())
+        self.assertIsNone(app._latest_update)
+        app.quit()
+
+        restarted = self.start_app()
+        with patch("dkly_ip.ui.main_window.check_for_update", return_value=UPDATE), \
+                patch.object(restarted, "_show_update_badge", wraps=restarted._show_update_badge) as badge, \
+                patch.object(restarted._tray, "notify") as notify, \
+                patch("dkly_ip.ui.main_window.run_background", side_effect=lambda _r, _w, work, done: done(work(), None)):
+            self.startup_check_now(restarted)
+            self.wait_for(restarted.root, lambda: restarted._update_job is None)
+            badge.assert_not_called()
+            notify.assert_not_called()
+            self.assertFalse(restarted.btn_update.winfo_ismapped())
+        restarted.quit()
+
+    def test_update_cancel_button_and_window_close_signal_transfer(self):
+        config.save_config({"global_hotkey": False, "web_guard_enabled": False})
+        app = self.start_app()
+        for close_window in (False, True):
+            started, stopped = threading.Event(), threading.Event()
+
+            def download(_url, _path, *, cancel_event, **_options):
+                started.set()
+                if cancel_event.wait(2):
+                    stopped.set()
+                raise UpdateCancelled("已取消下载")
+
+            with self.subTest(close_window=close_window), \
+                    patch("dkly_ip.ui.dialogs.running_executable", return_value=None), \
+                    patch("dkly_ip.ui.dialogs.filedialog.asksaveasfilename", return_value=str(self.path.parent / "new.exe")), \
+                    patch("dkly_ip.ui.dialogs.download_release_asset", side_effect=download):
+                app.open_update_dialog(UPDATE)
+                dialog = app._dialogs["检查更新"]
+                self.find_widget(dialog, tk.Button, "下载新版 EXE").invoke()
+                self.wait_for(app.root, started.is_set)
+                cancel = self.find_widget(dialog, tk.Button, "取消下载")
+                self.assertEqual(str(cancel.cget("state")), "normal")
+                if close_window:
+                    dialog.destroy()
+                else:
+                    cancel.invoke()
+                self.wait_for(app.root, stopped.is_set)
+                if not close_window:
+                    self.wait_for(app.root, lambda: "已取消下载" in self.labels(dialog))
+                    dialog.destroy()
+        app.quit()
+
+    def test_update_install_handoff_and_unwritable_directory_offers_save_as(self):
+        config.save_config({"global_hotkey": False, "web_guard_enabled": False})
+        app = self.start_app()
+        executable = str(self.path.parent / "PureIP.exe")
+        staged = str(self.path.parent / "pureip-update-test.exe.new")
+        with patch("dkly_ip.ui.dialogs.running_executable", return_value=executable), \
+                patch("dkly_ip.ui.dialogs.stage_release_asset", return_value=staged) as stage, \
+                patch("dkly_ip.ui.dialogs.launch_windows_update") as launch, \
+                patch.object(app, "quit") as quit_app:
+            app.open_update_dialog(UPDATE)
+            dialog = app._dialogs["检查更新"]
+            self.assertIsNotNone(self.find_widget(dialog, tk.Button, "仅下载安装包"))
+            self.find_widget(dialog, tk.Button, "一键更新并重启").invoke()
+            self.wait_for(app.root, lambda: quit_app.called)
+            self.assertEqual(stage.call_args.args, (UPDATE["download_url"], executable))
+            launch.assert_called_once_with(executable, staged)
+            quit_app.assert_called_once()
+            dialog.destroy()
+
+        with patch("dkly_ip.ui.dialogs.running_executable", return_value=executable), \
+                patch("dkly_ip.ui.dialogs.stage_release_asset", side_effect=UpdateDestinationError), \
+                patch("dkly_ip.ui.dialogs.filedialog.asksaveasfilename", return_value="") as save_as, \
+                patch("dkly_ip.ui.dialogs.launch_windows_update") as launch:
+            app.open_update_dialog(UPDATE)
+            dialog = app._dialogs["检查更新"]
+            self.find_widget(dialog, tk.Button, "一键更新并重启").invoke()
+            self.wait_for(app.root, lambda: save_as.called)
+            self.assertIn("另存", save_as.call_args.kwargs["title"])
+            launch.assert_not_called()
         app.quit()
