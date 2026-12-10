@@ -18,7 +18,7 @@ from contextlib import suppress
 
 from . import __version__
 
-GITHUB_REPO = "dkvkvk/dkly-ip-terminal"
+GITHUB_REPO = "dkvkvk/PureIP"
 RELEASE_API = "https://api.github.com/repos/%s/releases/latest" % GITHUB_REPO
 RELEASES_PAGE = "https://github.com/%s/releases" % GITHUB_REPO
 DEFAULT_ASSET_NAME = "PureIP.exe"

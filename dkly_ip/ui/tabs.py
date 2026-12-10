@@ -854,21 +854,18 @@ class SettingsTab:
         app = self.app
         p = app.palette
 
-        # 底部固定保存栏
+        # 底部固定保存栏（提示文字内嵌在按钮栏中间，彻底消除多余空白行）
         buttons = tk.Frame(self.frame, bg=p["bg"])
         buttons.pack(side="bottom", fill="x", pady=(6, 0))
-        self.notice = tk.Label(self.frame, text="", bg=p["bg"], fg=p["muted"], font=app.f_tiny, anchor="w")
-        self.notice.pack(side="bottom", fill="x", pady=(3, 0))
 
-        # 顶部实时生效状态条
-        status_card = _section_card(self.frame, p)
-        self.live_summary = tk.Label(status_card, text="", bg=p["card"], fg=p["muted"],
-                                     font=app.f_tiny, anchor="w", justify="left", wraplength=500)
-        self.live_summary.pack(fill="x")
-
-        # 滚动设置区
+        # 滚动设置区（把状态条放入滚动区顶部，释放约 80px 垂直可视空间）
         outer, self.canvas, body = make_scrollable(self.frame, p["bg"])
         outer.pack(fill="both", expand=True)
+
+        status_card = _section_card(body, p)
+        self.live_summary = tk.Label(status_card, text="", bg=p["card"], fg=p["muted"],
+                                     font=app.f_tiny, anchor="w", justify="left", wraplength=480)
+        self.live_summary.pack(fill="x")
 
         # --- 卡片 1：版本与内嵌更新（不再弹窗！）---
         sec_upd = _section_card(body, p, "版本与自动更新")
@@ -1024,14 +1021,16 @@ class SettingsTab:
         button(key_row, "清缓存", self._clear_cache, bg=p["card2"], fg=p["muted"],
                hover_bg=p["hover"], font=app.f_ui_s, padx=8, pady=3).pack(side="left", padx=(6, 0))
 
-        # 底部操作栏（去掉与页脚重复的「新手引导」和重复状态条）
+        # 底部操作栏（提示文字放中间，零额外空白框）
         button(buttons, "恢复默认", self.reset_defaults, bg=p["card2"], fg=p["muted"],
-               hover_bg=p["hover"], font=app.f_ui_s, padx=12, pady=5).pack(side="left")
+               hover_bg=p["hover"], font=app.f_ui_s, padx=12, pady=4).pack(side="left")
+        self.notice = tk.Label(buttons, text="", bg=p["bg"], fg=p["muted"], font=app.f_tiny, anchor="w")
+        self.notice.pack(side="left", fill="x", expand=True, padx=(8, 8))
         button(buttons, "保存", self.save, bg=p["accent"], fg=p["accent_fg"],
-               hover_bg=p["accent_hover"], font=app.f_ui_b, padx=20, pady=5).pack(side="right")
+               hover_bg=p["accent_hover"], font=app.f_ui_b, padx=20, pady=4).pack(side="right")
 
-        # 底部留白防滚动末行贴边裁切
-        tk.Frame(body, bg=p["bg"], height=12).pack(fill="x")
+        # 底部适度留白防末行贴边
+        tk.Frame(body, bg=p["bg"], height=8).pack(fill="x")
 
         self.refresh_summary()
         self._render_update_area()

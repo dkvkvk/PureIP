@@ -1,102 +1,112 @@
 <h1 align="center">PureIP</h1>
-<p align="center"><strong>轻量级 IP 纯净度监视、日志风险扫描与网页安全护盾（零第三方运行时依赖 · Windows 绿色单文件版）。</strong></p>
+<p align="center"><strong>轻量级桌面 IP 纯净度监视、环境体检、入站日志风险扫描与全浏览器网页安全护盾</strong></p>
 <p align="center">
-  <a href="https://github.com/dkvkvk/dkly-ip-terminal/releases"><strong>下载 Windows x64 绿色版 (PureIP.exe)</strong></a>
-  · <a href="#多主题与悬浮球预览">界面预览</a>
-  · <a href="#核心特性">核心特性</a>
-  · <a href="#使用方式">使用方式</a>
+  零第三方运行时依赖 · Windows 绿色单文件版 · 免 API Key 开箱即用
+</p>
+<p align="center">
+  <a href="https://github.com/dkvkvk/PureIP/releases/latest"><strong>下载最新版 PureIP.exe</strong></a>
+  · <a href="#核心功能">核心功能</a>
+  · <a href="#免-key-与带-key-对比">免 Key 能力</a>
+  · <a href="#4-套皮肤与悬浮球">皮肤与悬浮球</a>
+  · <a href="#快速开始">快速开始</a>
   · <a href="CHANGELOG.md">更新记录</a>
 </p>
 
-一个跑在本机的 **IP 纯净度监视 / 环境体检 / 入站日志扫描 / DNS 查询挂件**（原 `dkly-ip-terminal`）。圆角无边框、可自由拖动、默认置顶，失焦自动缩成 58×58 圆形悬浮球停驻桌面角落；既能实时守护你的**出口 IP 干净度**，也能批量排查服务器日志中的**高危入站 IP** 并一键生成防火墙封禁规则。
+**PureIP** 是一款面向日常网络守护与运维排查的轻量级 Windows 桌面工具。采用 **Gradient Tech Minimalism** 与 **Carbon Signal** 双视觉体系、**统一单窗口多标签界面**，不用时自动缩成 **58×58 透明开放圆环悬浮球**驻留桌面角落；既能实时守护你的**出口 IP 纯净度与浏览器网页安全**，也能一键排查服务器日志中的**高危入站 IP** 并生成防火墙封禁规则。
 
-<p align="center">
-  <img src="docs/screenshot.png" alt="PureIP 极光暗夜主题主界面" width="460">
-</p>
+---
 
-## 多主题与悬浮球预览
+## 核心功能
 
-<table>
-  <tr>
-    <td width="33.3%" align="center">
-      <img src="docs/screenshots/theme-midnight.png" alt="极光暗夜主题 — 机房托管状态"><br>
-      <sub><b>极光暗夜（Midnight）</b><br>IP 归属与机房托管标记</sub>
-    </td>
-    <td width="33.3%" align="center">
-      <img src="docs/screenshots/theme-snow.png" alt="云白极简主题 — 本机出口纯净"><br>
-      <sub><b>云白极简（Snow）</b><br>本机出口纯净状态</sub>
-    </td>
-    <td width="33.3%" align="center">
-      <img src="docs/screenshots/theme-violet.png" alt="暮紫微光主题 — 域名 DNS 查询"><br>
-      <sub><b>暮紫微光（Violet）</b><br>域名 DNS 记录自动识别</sub>
-    </td>
-  </tr>
-</table>
+### 1. 五维严格 IP 纯净度评分（0–100 风险分）
+- **多源交叉验证**：综合 `dklyIPdatabase`、`ip-api.com`、`ipapi.is`、`ipwho.is`（自动容灾备源），结合 **PTR 反向解析**、**ASN / 组织机房特征库**、**Tor 官方出口节点库（离线秒判）**与 **5 个实时 DNSBL 黑名单**，统一输出 0–100 风险分与红 / 黄 / 绿三态结论。
+- **Open Orbit 开放式渐变圆环仪表**：主卡片与体检页采用 270° 开放式渐变圆环直观展示风险分，检测中平滑旋转。
+- **三种输入自动识别**：输入 IP → 归属地与纯净度评估；输入域名 → A / AAAA / CNAME / MX / NS / TXT / PTR 全记录；输入完整 `https://...` 网址 → 网页安全体检。
 
-<p align="center">
-  <img src="docs/screenshots/floating-orb.png" alt="58x58 圆形悬浮球三态展示（出口纯净 / 机房中继 / 代理风险）" width="600"><br>
-  <sub><b>圆形悬浮球模式</b> · 点击标题栏 <code>●</code>、按 <code>Esc</code> 或窗口失焦约 0.35 秒后自动收缩，自由拖动、单击展开、右键快捷操作</sub>
-</p>
+### 2. 深度环境体检 & AI 服务实测
+- **泄漏与原生检测**：RDAP 注册国家比对（识别疑似广播/非原生 IP）、IPv4/IPv6 双栈分流泄漏检测、系统 DNS 出口泄漏检测、系统时区与语言一致性比对。
+- **AI 与常用服务并发测速**：实测 Claude、ChatGPT、Gemini、Google、GitHub 连通状态、延迟与地区/风控拦截，支持一键复制完整体检报告。
 
-## 核心特性
+### 3. 入站日志风险扫描器 & 防火墙封禁规则导出
+- **日志导入与频次统计**：支持直接导入 `.log / .txt / .csv / .json`（Nginx / SSH / 防火墙日志）或粘贴文本，自动提取公网 IP、统计出现频次并可选忽略内网/回环地址。
+- **100 IP 极速批量扫描**：免 Key 直接走 `ip-api.com/batch`（单次请求查最多 100 个唯一 IP）+ 官方 Tor 库，支持实时进度条与一键中止。
+- **风险排序与联动复核**：按风险分与频次自动置顶高危 IP，提供风险筛选标签，双击任意结果行可切回「首页」深度复核。
+- **一键导出封禁规则**：支持复制或保存 **Nginx `deny`**、**Linux `iptables / ip6tables`**、**Windows `netsh`** 与 **纯 IP 列表**，以及含风险分和扣分原因的增强 CSV。
 
-- **五维严格纯净度评分（0–100 风险分）**：聚合 `dklyIPdatabase`、`ipapi.is`、`ip-api.com` 三源交叉验证，结合 PTR 反向解析、ASN/组织特征识别、实时 DNSBL 黑名单与环境/AI 风控实测，统一输出绿/黄/红三态与 0–100 风险分。
-- **深度环境体检**：一键检测原生/广播 IP（RDAP）、IPv4/IPv6 双栈分流泄漏、DNS 出口泄漏、时区与系统语言一致性，并实测 Claude / ChatGPT / Gemini / Google / GitHub 连通性与风控状态。
-- **入站日志风险扫描 & 防火墙封禁规则导出**：支持导入 `.log / .txt / .csv / .json`（Nginx / SSH / 防火墙日志）或直接粘贴文本，自动提取公网 IP、统计频次并并发扫描最多 **100 个唯一 IP**；按风险分与频次自动排序，支持风险筛选、双击回主窗深度复核、导出增强 CSV，以及一键生成 **Nginx `deny` / Linux `iptables` / Windows `netsh` / 纯 IP** 封禁规则。
-- **圆形悬浮球与 3 套现代配色**：圆角卡片 + 4 倍超采样丝绒感状态徽标，内置**极光暗夜 / 云白极简 / 暮紫微光**三套配色（标题栏 `◐` 一键切换）；失焦自动缩成 58×58 透明圆形悬浮球，自由拖动、单击展开、右键快捷菜单。
-- **箭头指向型新手引导**：首次启动（或帮助窗口重看）以 Driver.js 风格高亮主界面真实控件，带三角尖角箭头气泡一步步上手。
-- **Windows 系统托盘、全局热键与开机自启**：纯 `ctypes` 零依赖托盘图标，同步显示红/黄/绿状态与出口变红气泡提醒；支持 `Ctrl+Alt+I` 全局唤出、单实例运行与注册表开机自启动。
-- **剪贴板智能提示 & 10 分钟本地缓存**：切回窗口时，空输入框自动提示剪贴板中的 IP、域名或 URL 主机名；重复查询同一 IP/域名 10 分钟内秒出。
-- **免 Key 多源检测**：支持多源风险评分、官方 Tor 出口库与单次最多 100 IP 批量扫描。批量源不可用时回退并发单查，单 IP 主源临时失败时可使用 HTTPS 备源。免费 dklyIPdatabase Key 提供更多威胁及滥用标签，Windows 下通过 DPAPI 加密保存。
-- **网页安全护盾**：支持本地 OpenPhish 库、可疑网址特征、TLS 验证及本机已有的 IP 信誉信号。Windows 通过 UI Automation 读取前台浏览器公开的地址栏，托盘仅提醒可疑或高危结果，同域名 10 分钟冷却。
-- **零外部依赖绿色版**：纯 Python 标准库（`tkinter` + `urllib` + `ctypes`），GitHub Actions 自动构建单文件 `PureIP.exe`。
+### 4. 全浏览器网页安全护盾
+- **无感跨浏览器监测**：通过 Windows 原生 UI Automation 监听 Chrome、Edge、Firefox、Brave、Vivaldi、Opera、Tabbit 等主流浏览器前台网址——**无需装浏览器扩展、不装根证书、不改系统代理（与 Clash TUN 完美共存）**。
+- **多维本地隐私检测**：结合 **OpenPhish 社区钓鱼库（拉取至本机内存离线比对，不上传浏览记录）**、钓鱼 URL 启发式规则、HTTPS/TLS 证书校验与落地 IP 风险评估；安全网页静默不打扰，发现可疑/高危即时弹出气泡提醒，支持白名单增删管理。
 
-## 下载
+### 5. 桌面效率与系统集成
+- **统一单窗口多标签**：顶部极简下划线导航栏一键切换 **首页 / 体检 / 扫描 / 护盾 / 历史 / 设置**，彻底告别套娃弹窗。
+- **开机自启动（支持静默进托盘）**：设置页一键开启开机自启与「开机时静默隐藏到托盘」（`--minimized`），开机无闪屏直驻系统托盘，后台照常运行守护。
+- **自动检测更新 & 一键热更新重启**：启动静默检查 GitHub Releases（支持 403 限流自动回退），发现新版时标题栏与托盘提醒；点击「一键更新并重启」自动下载、校验 PE 文件头与 `SHA256SUMS.txt`，原地替换并重启。
+- **剪贴板提示、热键与单实例**：空输入框回车直查剪贴板 IP/域名/链接；全局快捷键 `Ctrl+Alt+I` 随时唤出；10 分钟本地缓存；6 步箭头指向型新手引导。
 
-到 [Releases](https://github.com/dkvkvk/dkly-ip-terminal/releases) 下载 `PureIP.exe`（Windows x64，绿色免安装，建议放至 `D:\PureIP\PureIP.exe`）。
+---
 
-## 使用方式
+## 4 套皮肤与悬浮球
 
-### 用 exe
+点击标题栏 **`◐`** 或在「设置」→「界面配色」中实时切换，所有标签页、状态徽标与悬浮球同步换肤：
 
-双击 `PureIP.exe` 后可自动检测当前公网出口。输入 IP 查询归属地，输入纯域名查询 DNS，输入完整 `http://` 或 `https://` 网址运行网页检测。「体检」和「扫描」分别打开深度检测和日志风险排查。
+| 皮肤 | 风格 | 图标体系 |
+| --- | --- | --- |
+| **极光暗夜 (Midnight)** | 深色中性基底 + 青绿渐变 | Open Orbit 透明开放圆环 |
+| **云白极简 (Snow)** | 浅色清爽基底 + 青绿点缀 | Open Orbit 透明开放圆环 |
+| **暮紫微光 (Violet)** | 暗紫微光基底 + 紫青渐变 | Open Orbit 透明开放圆环 |
+| **碳黑信号 (Carbon Signal)** | `#09090B` 纯碳黑 + 翡翠青 / 柠檬黄 / 珊瑚红 / 极光紫 | Carbon Signal 专属白→霓虹渐变图标包 |
 
-### 自动检查与安装更新
+- **圆形悬浮球模式**：点击标题栏 `●`、按 `Esc` 或切换其他软件约 0.35 秒后自动缩成 58×58 透明悬浮球；支持自由拖动、单击展开、右键快捷菜单。
 
-- 默认在启动后检查新版，可在「设置 → 版本与自动更新」暂停自动检查。发现新版时点击标题栏 `↑ vX.Y.Z`，或从托盘打开「检查更新」。「忽略此版」只暂停该版本的自动提醒。
-- 查询优先使用 GitHub Releases API。遇到限流或异常时，会改用同仓库发布页的重定向获取正式版本号。
-- 从 v2.7.0 开始，Windows 绿色版可选「一键更新并重启」。PureIP 会在当前目录下载并校验新版，退出后由隐藏的助手替换并启动新版。源码运行、其他平台或程序目录不可写时，可另存新版 EXE。
-- 下载可取消。PureIP 会检查 Windows PE 文件头，并对 v2.7.0 起的发布校验随附 `SHA256SUMS.txt`。SHA-256 或文件头校验失败时，当前程序会保留。配置及 DPAPI 加密的 API Key 继续沿用。
+---
 
-### 网页护盾与隐私
+## 免 Key 与带 Key 对比
 
-- Windows 自动护盾默认开启。可在设置、托盘或悬浮球菜单暂停。打开「网页护盾状态」可查看本次运行的域名记录，并把选中域名或上次预警域名加入本地白名单。其他平台可手动检测。
-- 自动监测只读前台浏览器公开的地址栏，依赖浏览器的无障碍支持。进程已识别但无法读取地址栏时会跳过。护盾提供提醒，浏览器仍负责页面访问。
-- OpenPhish 和 Tor 库整份下载后在内存匹配。网页检测查询系统 DNS，并可与目标站点进行 TLS 握手。检测的网址、访问路径和解析出的 IP 不会提交给第三方信誉接口，最近记录只在内存保留域名、时间和结果。
-- 免 Key 日志批量接口使用 HTTP，请仅扫描可提交给该服务的 IP。OpenPhish 社区库和本地风险信号的覆盖有限，未命中表示本次检测暂无相应信号。
+| 能力 | 免 Key 模式（默认） | 填入免费 `dklyIPdatabase` Key |
+| --- | --- | --- |
+| 多源风险评分 + 官方 Tor 库 + DNSBL + PTR | 完整支持 | 完整支持 + 补充威胁/滥用/攻击源细分标签 |
+| 深度环境体检 & AI 平台测速 | 完整支持 | 完整支持 |
+| 100 IP 入站日志风险扫描 & 封禁规则导出 | 完整支持（`ip-api.com/batch`） | 完整支持（`dklyIPdatabase /bulk`） |
+| 全浏览器网页安全护盾 & DNS 查询 | 完整支持 | 完整支持 |
+| 地理详情（经纬度 / 邮编 / 网段） | 基础字段 | 完整字段（Key 经 Windows DPAPI 本机加密保存） |
 
-### 用源码
+---
 
-需要 Python 3.8+ 和 tkinter。
+## 快速开始
+
+### Windows 绿色版（推荐）
+1. 前往 [Releases](https://github.com/dkvkvk/PureIP/releases/latest) 下载 `PureIP.exe`（建议放至 `D:\PureIP\PureIP.exe`）。
+2. 双击运行即可，首次启动可跟随 6 步箭头指引快速上手。
+
+### 源码运行与命令行参数
+需要 Python 3.8+（含标准库 `tkinter`，**无需 `pip install` 任何第三方依赖**）：
 
 ```bash
-python ip_terminal.py            # 打开窗口
-python ip_terminal.py 8.8.8.8    # 打开并立即查询
-python ip_terminal.py --bulk     # 直接打开入站日志风险扫描窗口
-python ip_terminal.py --history  # 直接打开查询历史窗口
-python ip_terminal.py --selftest # 命令行自检，不开窗口
-python ip_terminal.py --version  # 查看版本
+python ip_terminal.py              # 启动主窗口
+python ip_terminal.py --minimized  # 静默启动并最小化到系统托盘
+python ip_terminal.py 8.8.8.8      # 打开并立即查询指定 IP / 域名 / 网址
+python ip_terminal.py --diag       # 直接切到「体检」标签页
+python ip_terminal.py --bulk       # 直接切到「扫描」标签页
+python ip_terminal.py --history    # 直接切到「历史」标签页
+python ip_terminal.py --guide      # 重新打开 6 步箭头新手引导
+python ip_terminal.py --selftest   # 命令行自检（不打开窗口）
+python ip_terminal.py --version    # 查看当前版本号
 ```
 
-在同一配置目录再次启动时，正在运行的窗口会展开并置前，接收本次指定的 IP、域名或弹窗参数。
-
-## 运行测试
-
+### 运行离线单元测试
 所有单元测试均为离线 Mock 测试，不依赖外网：
 
 ```bash
 python -m unittest discover -s tests -v
 ```
+
+### 本地打包单文件 EXE
+```bash
+pip install -r requirements-build.txt
+python build.py
+```
+
+---
 
 ## 开源协议
 

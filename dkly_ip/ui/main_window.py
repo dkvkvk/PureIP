@@ -193,12 +193,12 @@ class App(Dialogs):
 
         # 主体容器
         body = tk.Frame(wrap, bg=p["bg"])
-        body.pack(fill="both", expand=True, padx=14, pady=(6, 12))
+        body.pack(fill="both", expand=True, padx=14, pady=(4, 10))
         self.body = body
 
         # 底部状态栏先用 side="bottom" 固定占位，绝不被截断
         foot = tk.Frame(body, bg=p["bg"])
-        foot.pack(side="bottom", fill="x", pady=(8, 0))
+        foot.pack(side="bottom", fill="x", pady=(6, 0))
         self.foot = foot
         self.status = tk.Label(foot, text="就绪", bg=p["bg"], fg=p["dim"],
                                font=self.f_ui_s, anchor="w")
