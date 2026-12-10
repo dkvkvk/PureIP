@@ -217,6 +217,7 @@ class OrbitGauge(tk.Canvas):
         self._level = STATUS_IDLE
         self._angle = 45
         self._spin_job = None
+        self.bind("<Destroy>", lambda _event: self._stop_spin(), add="+")
         self._draw()
 
     def set_palette(self, palette, bg=None):
@@ -304,10 +305,20 @@ class OrbitGauge(tk.Canvas):
             self.create_text(s / 2, s / 2, text="—", fill=dim, font=("Consolas", 12, "bold"))
 
 
-def run_background(root, window, work, done, *, daemon=True):
+def run_background(root, window, work, done, *, daemon=True, on_wait=None):
     """把线程的结果交给 Tk 主线程，窗口关闭后丢弃结果。"""
     results = Queue()
     poll_id = None
+    if not hasattr(window, "_background_polls"):
+        window._background_polls = set()
+
+        def stop_on_destroy(event):
+            if event.widget is window:
+                for stop in tuple(window._background_polls):
+                    stop()
+
+        window.bind("<Destroy>", stop_on_destroy, add="+")
+    pending = window._background_polls
 
     def run():
         try:
@@ -319,20 +330,26 @@ def run_background(root, window, work, done, *, daemon=True):
         nonlocal poll_id
         poll_id = None
         if not window.winfo_exists():
+            stop_polling()
             return
         try:
             value, error = results.get_nowait()
         except Empty:
             poll_id = root.after(25, poll)
+            if on_wait is not None:
+                on_wait()
         else:
+            pending.discard(stop_polling)
             done(value, error)
 
     def stop_polling():
         nonlocal poll_id
+        pending.discard(stop_polling)
         if poll_id is not None:
             root.after_cancel(poll_id)
             poll_id = None
 
+    pending.add(stop_polling)
     threading.Thread(target=run, daemon=daemon).start()
     poll_id = root.after(25, poll)
     return stop_polling

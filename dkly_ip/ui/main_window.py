@@ -907,8 +907,7 @@ class App(Dialogs):
 
     def _run_next_launch_query(self):
         if not self.busy and self._launch_queries:
-            self._query_text.set(self._launch_queries.popleft())
-            self.run_query()
+            self.query_value(self._launch_queries.popleft())
 
     def _update_global_hotkey(self):
         if not HOTKEY_SUPPORTED:
@@ -1079,6 +1078,10 @@ class App(Dialogs):
         return True
 
     # -------------------------------------------------- 查询
+
+    def query_value(self, value):
+        self._query_text.set(value)
+        self.run_query()
 
     def _clear_clipboard_hint(self):
         self._clipboard_hint = None

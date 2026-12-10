@@ -562,9 +562,18 @@ class ScannerTab:
         self._set_progress(0, len(ips))
         self._show_lines([("正在并发扫描 %d 个唯一 IP…" % len(ips), "muted")])
 
-        def on_prog(d, t):
-            if self.frame.winfo_exists():
-                app.root.after(0, lambda: self._set_progress(d, t))
+        progress = displayed_progress = (0, len(ips))
+
+        def on_prog(done_count, total):
+            nonlocal progress
+            progress = (done_count, total)
+
+        def show_progress():
+            nonlocal displayed_progress
+            latest = progress
+            if latest != displayed_progress:
+                displayed_progress = latest
+                self._set_progress(*latest)
 
         def done(res, error):
             self.cancel_event = None
@@ -596,7 +605,8 @@ class ScannerTab:
             app.set_status("日志扫描完成 · %d IP（高风险 %d）" % (s["total"], s["risk"]), color)
 
         run_background(app.root, self.frame,
-                       lambda: scan_ips_batch(ips, key, counts=counts, progress_cb=on_prog, cancel_event=ev), done)
+                       lambda: scan_ips_batch(ips, key, counts=counts, progress_cb=on_prog, cancel_event=ev),
+                       done, on_wait=show_progress)
 
     def export_csv(self):
         p = self.app.palette
@@ -841,9 +851,9 @@ class HistoryTab:
         self.app.query_value(q)
 
     def _clear(self):
-        self.app._save_history([])
-        self.refresh()
-        self.app.set_status("已清空查询历史", self.app.palette["muted"])
+        if self.app._save_history([]):
+            self.refresh()
+            self.app.set_status("已清空查询历史", self.app.palette["muted"])
 
 
 class SettingsTab:
@@ -855,6 +865,13 @@ class SettingsTab:
         self.upd_state = {"info": app._latest_update, "checking": False, "download": None}
         self._stage_lock = threading.Lock()
         self._build()
+        self.frame.bind("<Destroy>", self._on_destroy, add="+")
+
+    def _on_destroy(self, event):
+        if event.widget is self.frame:
+            tr = self.upd_state["download"]
+            if tr is not None:
+                self._stop_download(tr)
 
     def _build(self):
         app = self.app
@@ -1115,8 +1132,17 @@ class SettingsTab:
     def _cancel_download(self):
         tr = self.upd_state.get("download")
         if tr is not None:
-            tr["cancel"].set()
+            self._stop_download(tr)
             self.upd_status_lbl.configure(text="正在取消下载…", fg=self.app.palette["muted"])
+
+    def _stop_download(self, tr):
+        with self._stage_lock:
+            tr["cancel"].set()
+            staged, tr["stage"] = tr["stage"], None
+        discard_update_file(staged)
+        if tr["timer"] is not None:
+            self.frame.after_cancel(tr["timer"])
+            tr["timer"] = None
 
     def _ignore_version(self):
         info = self.upd_state.get("info")
@@ -1153,6 +1179,7 @@ class SettingsTab:
         self.upd_status_lbl.configure(text="正在下载 v%s…" % info["latest"], fg=p["accent"])
 
         def tick():
+            tr["timer"] = None
             if not self.frame.winfo_exists() or tr["cancel"].is_set():
                 return
             if tr["progress"] is not None:
@@ -1190,13 +1217,15 @@ class SettingsTab:
             self.upd_dl_btn.configure(state="normal")
             if self.upd_install_btn is not None:
                 self.upd_install_btn.configure(state="normal")
+            if isinstance(error, UpdateCancelled) or (tr["cancel"].is_set() and (error or install)):
+                self.upd_status_lbl.configure(text="已取消下载", fg=p["muted"])
+                return
             if error is not None:
                 if install and isinstance(error, UpdateDestinationError):
                     self.upd_status_lbl.configure(text="当前目录不可写，请另存安装包", fg=p["warn_fg"])
                     self._download(install=False)
                     return
-                self.upd_status_lbl.configure(
-                    text=str(error), fg=p["muted"] if isinstance(error, UpdateCancelled) else p["red"])
+                self.upd_status_lbl.configure(text=str(error), fg=p["red"])
                 return
             if install:
                 try:
@@ -1215,7 +1244,7 @@ class SettingsTab:
                     pass
 
         tr["timer"] = self.frame.after(100, tick)
-        run_background(self.app.root, self.frame, work, done)
+        run_background(self.app.root, self.frame, work, done, daemon=False)
 
     def _test_key(self):
         p = self.app.palette
