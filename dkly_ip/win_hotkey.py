@@ -62,16 +62,31 @@ class GlobalHotkey:
         """启动监听并报告注册结果。非 Windows 平台不创建线程。"""
         if not SUPPORTED:
             return True
+        if not self.start_background():
+            return False
+        if self._ready.wait(1.0) and self.active:
+            return True
+        self.stop()
+        return False
+
+    @property
+    def active(self):
+        return self._registered and not self._stopping.is_set()
+
+    @property
+    def ready(self):
+        return self._ready.is_set()
+
+    def start_background(self):
+        if not SUPPORTED:
+            return False
         if self._thread is not None and self._thread.is_alive():
-            return self._registered and not self._stopping.is_set()
+            return not self._stopping.is_set()
         self._ready.clear()
         self._stopping.clear()
         self._thread = threading.Thread(target=self._run, name="dkly-hotkey", daemon=True)
         self._thread.start()
-        if self._ready.wait(1.0) and self._registered:
-            return True
-        self.stop()
-        return False
+        return True
 
     def stop(self):
         thread = self._thread

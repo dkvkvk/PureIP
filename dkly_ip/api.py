@@ -7,49 +7,28 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from threading import Lock
 
-from . import __version__
+from .cache import TTLCache
+from .net import (USER_AGENT as UA, get_ssl_context as _ssl_context,
+                  is_transient_transport_error as _is_transient_transport_error, read_bounded)
 from .normalize import norm_ip_api, norm_ipwhois, norm_keyed, norm_keyless
 from .validate import is_ip
 
 
 HOST = "https://ipinfo.dkly.net"
 API = HOST + "/api"
-UA = "PureIP/" + __version__
 TIMEOUT = 12
 BULK_LIMIT = 10
 KEYLESS_BATCH_LIMIT = 100
 KEYLESS_BATCH_URL = ("http://ip-api.com/batch?fields=query,status,message,country,countryCode,"
                      "regionName,city,timezone,isp,org,as,mobile,proxy,hosting")
 CACHE_TTL = 600
-_CACHE = {}
-_CACHE_LOCK = Lock()
+_CACHE = TTLCache(400, CACHE_TTL)
 _batch_retry_at = 0.0
 
 
 def clear_cache():
-    with _CACHE_LOCK:
-        _CACHE.clear()
-
-
-def _cache_get(cache_key):
-    with _CACHE_LOCK:
-        item = _CACHE.get(cache_key)
-        if item is None:
-            return None
-        expires_at, value = item
-        if time.monotonic() >= expires_at:
-            _CACHE.pop(cache_key, None)
-            return None
-        return value
-
-
-def _cache_set(cache_key, value):
-    with _CACHE_LOCK:
-        if len(_CACHE) >= 400:
-            _CACHE.pop(next(iter(_CACHE)))
-        _CACHE[cache_key] = (time.monotonic() + CACHE_TTL, value)
+    _CACHE.clear()
 
 
 class ApiError(Exception):
@@ -72,25 +51,6 @@ def _response_error(body, message, code):
     return ApiError(str(message or code), str(code))
 
 
-def _ssl_context():
-    ctx = ssl.create_default_context()
-    # OpenSSL 3（Python 3.12）在部分代理/节点非正常关闭 TLS 时会抛 UNEXPECTED_EOF_WHILE_READING
-    ctx.options |= getattr(ssl, "OP_IGNORE_UNEXPECTED_EOF", 0)
-    return ctx
-
-
-def _is_transient_transport_error(exc) -> bool:
-    reason = exc.reason if isinstance(exc, urllib.error.URLError) else exc
-    if isinstance(reason, ssl.SSLCertVerificationError):
-        return False
-    if isinstance(reason, (ssl.SSLError, ConnectionResetError, ConnectionAbortedError,
-                           BrokenPipeError, http.client.RemoteDisconnected)):
-        return True
-    text = str(reason)
-    return ("EOF" in text or "UNEXPECTED_EOF" in text
-            or "No such file or directory" in text)
-
-
 def _request(method, url, body=None, key=None, *, timeout=None, expect_list=False):
     headers = {"User-Agent": UA, "Accept": "application/json"}
     if key:
@@ -107,12 +67,12 @@ def _request(method, url, body=None, key=None, *, timeout=None, expect_list=Fals
         try:
             with urllib.request.urlopen(request, timeout=TIMEOUT if timeout is None else timeout,
                                         context=ctx) as response:
-                raw = response.read().decode("utf-8", "replace")
+                raw = read_bounded(response, 2 * 1024 * 1024).decode("utf-8", "replace")
             break
         except urllib.error.HTTPError as exc:
             with exc:
                 try:
-                    raw = exc.read().decode("utf-8", "replace")
+                    raw = read_bounded(exc, 64 * 1024).decode("utf-8", "replace")
                 except (OSError, http.client.HTTPException, ValueError):
                     raw = ""
             try:
@@ -129,6 +89,8 @@ def _request(method, url, body=None, key=None, *, timeout=None, expect_list=Fals
             if _is_transient_transport_error(exc):
                 raise ApiError("TLS 连接被中断（代理节点不稳定，请重试或切换节点）", "NETWORK") from exc
             raise ApiError("网络不通：%s" % (exc.reason,), "NETWORK") from exc
+        except ValueError as exc:
+            raise ApiError("响应体大小异常", "BAD_RESPONSE") from exc
         except socket.timeout as exc:
             raise ApiError("请求超时", "TIMEOUT") from exc
         except (OSError, http.client.HTTPException) as exc:
@@ -158,7 +120,7 @@ def lookup_ip(query, api_key=None, *, use_cache=False, timeout=None):
         raise ApiError("不是合法 IP：%s" % query, "INVALID_IP")
     cache_key = ("ip", query, bool(api_key)) if (use_cache and query) else None
     if cache_key is not None:
-        cached = _cache_get(cache_key)
+        cached = _CACHE.get(cache_key)
         if cached is not None:
             return dict(cached)
     if api_key:
@@ -189,7 +151,7 @@ def lookup_ip(query, api_key=None, *, use_cache=False, timeout=None):
             except (ApiError, ValueError, TypeError):
                 raise primary
     if cache_key is not None:
-        _cache_set(cache_key, normalized)
+        _CACHE.set(cache_key, normalized)
     return normalized
 
 
@@ -200,7 +162,7 @@ def lookup_keyless_batch(queries):
     found = {}
     uncached = {}
     for original, address in addresses.items():
-        cached = _cache_get(("ip-api-batch", address))
+        cached = _CACHE.get(("ip-api-batch", address))
         if cached is None:
             uncached.setdefault(address, []).append(original)
         else:
@@ -230,7 +192,7 @@ def lookup_keyless_batch(queries):
             if address not in chunk:
                 continue
             info = norm_ip_api(row)
-            _cache_set(("ip-api-batch", address), info)
+            _CACHE.set(("ip-api-batch", address), info)
             for original in uncached[address]:
                 found[original] = dict(info, ip=original)
     return found
@@ -242,7 +204,7 @@ def lookup_dns(query, api_key=None, *, use_cache=False):
         raise ApiError("DNS 查询需要一个域名或 IP", "INVALID_QUERY")
     cache_key = ("dns", query.lower(), bool(api_key)) if use_cache else None
     if cache_key is not None:
-        cached = _cache_get(cache_key)
+        cached = _CACHE.get(cache_key)
         if cached is not None:
             return cached
     if api_key:
@@ -250,7 +212,7 @@ def lookup_dns(query, api_key=None, *, use_cache=False):
     else:
         data = _request("GET", HOST + "/dns/" + urllib.parse.quote(query) + ".json")
     if cache_key is not None:
-        _cache_set(cache_key, data)
+        _CACHE.set(cache_key, data)
     return data
 
 

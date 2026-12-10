@@ -5,7 +5,7 @@ import os
 import sys
 import threading
 from pathlib import Path
-from queue import Empty, Queue
+from queue import Empty, Full, Queue
 
 from .status import STATUS_BUSY, STATUS_CLEAN, STATUS_IDLE, STATUS_RISK, STATUS_WARN
 from .winapi import bind
@@ -70,19 +70,20 @@ MENU_ACTIONS = {
 }
 
 
-def resolve_icon_path(level=None) -> str:
+def resolve_icon_path(level=None, pack="") -> str:
     """定位指定状态对应的 .ico 文件路径，不存在时回退到默认 icon.ico。"""
     base = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parents[1]))
-    mapping = {
-        STATUS_CLEAN: base / "assets" / "icon_clean.ico",
-        STATUS_WARN: base / "assets" / "icon_warn.ico",
-        STATUS_RISK: base / "assets" / "icon_risk.ico",
-        STATUS_BUSY: base / "assets" / "icon_busy.ico",
-        STATUS_IDLE: base / "assets" / "icon_idle.ico",
-    }
-    candidate = mapping.get(level)
-    if candidate is not None and candidate.is_file():
-        return str(candidate)
+    names = {STATUS_CLEAN: "icon_clean.ico", STATUS_WARN: "icon_warn.ico",
+             STATUS_RISK: "icon_risk.ico", STATUS_BUSY: "icon_busy.ico", STATUS_IDLE: "icon_idle.ico"}
+    if pack == "carbon":
+        themed = base / "assets" / pack / names.get(level, "icon_master.ico")
+        if themed.is_file():
+            return str(themed)
+    name = names.get(level)
+    if name:
+        candidate = base / "assets" / name
+        if candidate.is_file():
+            return str(candidate)
     fallback = base / "icon.ico"
     return str(fallback) if fallback.is_file() else ""
 
@@ -218,14 +219,16 @@ class SystemTray:
         self._on_action = on_action
         self._icon_resolver = icon_resolver
         self.actions = Queue(maxsize=32)
-        self._pending = Queue()
+        self._pending = Queue(maxsize=32)
         self._thread = None
         self._hwnd = None
         self._api = None
         self._lock = threading.Lock()
         self._ready = threading.Event()
+        self._stopping = threading.Event()
         self._started = False
         self._level = None
+        self._pack = ""
         self._tooltip = "PureIP"
         self._web_guard_state = (True, False)
         self._icons = {}
@@ -238,18 +241,30 @@ class SystemTray:
         return self._started and self._thread is not None and self._thread.is_alive()
 
     def start(self) -> bool:
-        if not SUPPORTED:
+        if not self.start_background():
             return False
         if self.active:
             return True
-        self._ready.clear()
-        self._started = False
-        self._thread = threading.Thread(target=self._run, name="dkly-tray", daemon=True)
-        self._thread.start()
-        if self._ready.wait(2.0) and self._started:
+        if self._ready.wait(2.0) and self.active:
             return True
         self.stop()
         return False
+
+    @property
+    def ready(self):
+        return self._ready.is_set()
+
+    def start_background(self):
+        if not SUPPORTED:
+            return False
+        if self._thread is not None and self._thread.is_alive():
+            return not self._stopping.is_set()
+        self._ready.clear()
+        self._stopping.clear()
+        self._started = False
+        self._thread = threading.Thread(target=self._run, name="dkly-tray", daemon=True)
+        self._thread.start()
+        return True
 
     def update(self, level, tooltip="PureIP"):
         """更新托盘状态图标与悬停文字（线程安全）。"""
@@ -257,15 +272,26 @@ class SystemTray:
         self._tooltip = (tooltip or "PureIP")[:127]
         if not self.active:
             return
-        self._pending.put(("update", self._level, self._tooltip))
-        self._wake()
+        self._submit(("update",))
+
+    def set_icon_pack(self, pack=""):
+        pack = "carbon" if pack == "carbon" else ""
+        if self._pack != pack:
+            self._pack = pack
+            self.update(self._level, self._tooltip)
 
     def notify(self, title, message, level=STATUS_RISK):
         """弹出 Windows 托盘气泡通知（线程安全）。"""
         if not self.active:
             return
-        self._pending.put(("notify", (title or "PureIP")[:63],
-                           (message or "")[:255], level))
+        self._submit(("notify", (title or "PureIP")[:63], (message or "")[:255], level))
+
+    def _submit(self, item):
+        try:
+            self._pending.put_nowait(item)
+        except Full:
+            # Any pending item also publishes the latest icon and tooltip.
+            return
         self._wake()
 
     def set_web_guard_state(self, enabled, can_trust):
@@ -275,6 +301,7 @@ class SystemTray:
         thread = self._thread
         if thread is None:
             return
+        self._stopping.set()
         with self._lock:
             api, hwnd = self._api, self._hwnd
         if api is not None and hwnd:
@@ -293,7 +320,7 @@ class SystemTray:
     def _emit(self, action):
         try:
             self.actions.put_nowait(action)
-        except Exception:
+        except Full:
             pass
         if self._on_action is not None:
             try:
@@ -302,9 +329,11 @@ class SystemTray:
                 pass
 
     def _load_icon(self, api, level):
-        if level in self._icons:
-            return self._icons[level]
-        path = self._icon_resolver(level) if self._icon_resolver else ""
+        pack = self._pack
+        key = (pack, level)
+        if key in self._icons:
+            return self._icons[key]
+        path = self._icon_resolver(level, pack=pack) if self._icon_resolver else ""
         hicon = None
         if path and os.path.isfile(path):
             hicon = api.load_image(None, path, IMAGE_ICON, 16, 16, LR_LOADFROMFILE)
@@ -312,7 +341,7 @@ class SystemTray:
                 self._owned_icons.append(hicon)
         if not hicon:
             hicon = api.load_icon(None, ctypes.c_void_p(IDI_APPLICATION))
-        self._icons[level] = hicon
+        self._icons[key] = hicon
         return hicon
 
     def _make_nid(self, api, hwnd, flags):
@@ -434,6 +463,10 @@ class SystemTray:
             with self._lock:
                 self._api = api
                 self._hwnd = hwnd
+            if self._stopping.is_set():
+                self._ready.set()
+                api.destroy_window(hwnd)
+                return
             added = self._add_icon(api, hwnd)
             self._started = added
             self._ready.set()

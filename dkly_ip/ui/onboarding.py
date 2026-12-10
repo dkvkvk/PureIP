@@ -3,7 +3,7 @@
 import tkinter as tk
 
 from .geometry import screen_bounds
-from .widgets import button
+from .widgets import button, set_icon
 
 
 ARROW_H = 10
@@ -78,6 +78,7 @@ def open_onboarding_dialog(app):
     win = tk.Toplevel(app.root)
     app._dialogs[key] = win
     win.title(key)
+    set_icon(win, pack=p.get("icon_pack", ""))
     win.overrideredirect(True)
     win.attributes("-topmost", True)
     win.configure(bg=CHROMA)
@@ -86,7 +87,7 @@ def open_onboarding_dialog(app):
     except tk.TclError:
         win.configure(bg=p["bg"])
 
-    state = {"index": 0, "highlighted": None, "alive": True}
+    state = {"index": 0, "highlighted": None}
 
     def restore_highlight():
         prev = state["highlighted"]
@@ -124,9 +125,9 @@ def open_onboarding_dialog(app):
 
     def on_destroy(event):
         if event.widget is win:
-            state["alive"] = False
             restore_highlight()
             app._dialogs.pop(key, None)
+            app._guide_reposition = None
 
     win.bind("<Destroy>", on_destroy)
 
@@ -313,11 +314,7 @@ def open_onboarding_dialog(app):
         apply_highlight(target)
         position_popover()
 
-    def on_root_configure(_event):
-        if state["alive"] and win.winfo_exists():
-            position_popover()
-
-    app.root.bind("<Configure>", on_root_configure, add="+")
+    app._guide_reposition = position_popover
     win.bind("<Escape>", lambda e: finish())
     win.bind("<Right>", lambda e: go_next())
     win.bind("<Return>", lambda e: go_next())

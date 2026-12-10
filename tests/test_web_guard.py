@@ -2,18 +2,19 @@ import io
 import ipaddress
 import socket
 import ssl
+import time
 import unittest
-from collections import OrderedDict
 from unittest.mock import MagicMock, patch
 
 from dkly_ip import threat_feeds, web_guard as guard
+from dkly_ip.cache import TTLCache
 
 
 class WebGuardTests(unittest.TestCase):
     def setUp(self):
         for patcher in (
-            patch.object(guard, "_urls", OrderedDict()),
-            patch.object(guard, "_endpoints", OrderedDict()),
+            patch.object(guard, "_urls", TTLCache(256, 600)),
+            patch.object(guard, "_endpoints", TTLCache(256, 600)),
             patch.object(guard, "get_tor_exits", return_value=frozenset()),
             patch.object(guard, "cached_web_signals", return_value=frozenset()),
             patch.object(guard._OPENPHISH, "get", return_value=guard.parse_phishing_feed(
@@ -134,7 +135,7 @@ class FeedTests(unittest.TestCase):
             net.assert_called_once()
             self.assertEqual(net.call_args.kwargs["timeout"], 4)
             self.assertEqual(net.call_args.args[0].full_url, "https://check.torproject.org/torbulkexitlist")
-            with patch.object(threat_feeds.time, "monotonic", return_value=feed._fresh_until + 1):
+            with patch.object(time, "monotonic", return_value=time.monotonic() + 21601):
                 self.assertEqual(feed.get(), expected)
             self.assertEqual(net.call_count, 2)
 

@@ -6,13 +6,13 @@ import subprocess
 import time
 import unittest
 from threading import Barrier, Event
-from types import SimpleNamespace
 from unittest.mock import MagicMock, mock_open, patch
 from urllib.error import HTTPError, URLError
 
 from dkly_ip import api, env_check, reputation
 from dkly_ip.status import STATUS_CLEAN, STATUS_RISK, STATUS_WARN
-from dkly_ip.ui import dialogs
+from dkly_ip.ui.pages import diagnostics as diag_page
+from dkly_ip.ui.theme import THEMES
 
 
 EXPECTED_PROBES = (
@@ -45,8 +45,8 @@ class FakeResponse(io.BytesIO):
 
 class EnvCheckTests(unittest.TestCase):
     def setUp(self):
-        env_check._rdap_network.cache_clear()
-        self.addCleanup(env_check._rdap_network.cache_clear)
+        env_check._RDAP.clear()
+        self.addCleanup(env_check._RDAP.clear)
         for target in ("urllib.request.urlopen", "socket.getaddrinfo", "socket.gethostbyaddr", "socket.socket"):
             guard = patch(target, side_effect=AssertionError("Unexpected live network call: " + target))
             guard.start()
@@ -295,7 +295,7 @@ class EnvCheckTests(unittest.TestCase):
         info = {"ip": "8.8.8.8", "cc": "US"}
         for body in (b'{"entities":[{"country":"US"}]}', b'{"country":"XX"}', b"[]", b"<html>"):
             with self.subTest(body=body):
-                env_check._rdap_network.cache_clear()
+                env_check._RDAP.clear()
                 with patch("urllib.request.urlopen", return_value=FakeResponse(body)):
                     self.assertEqual(env_check.check_native_ip(info), env_check.NATIVE_UNKNOWN)
         for address in (None, "127.0.0.1", "224.0.0.1", "not-an-ip"):
@@ -648,12 +648,10 @@ class EnvCheckTests(unittest.TestCase):
         self.assertEqual([item["points"] for item in dim["items"]], [50, 35, 30])
         self.assertEqual([item["applied"] for item in dim["items"]], [45, 0, 0])
 
-    def test_dialog_refreshes_and_copies_completed_diagnostics(self):
+    def test_page_refreshes_and_copies_completed_diagnostics(self):
         info = {"ip": "8.8.8.8", "cc": "JP", "conn_type": "isp"}
         app = MagicMock()
-        app.palette = {key: key for key in
-                       ("bg", "accent", "dim", "card", "card2", "line", "green_fg",
-                        "warn_fg", "red", "muted", "fg", "accent_fg")}
+        app.palette = THEMES["midnight"]
         app._egress = {"info": info}
         app.cfg = {"api_key": "test-key"}
 
@@ -665,45 +663,30 @@ class EnvCheckTests(unittest.TestCase):
         result = {"env": env, "risk": risk, "reputation": proof, "probes": [
             {"name": "GitHub", "status": STATUS_CLEAN, "summary": "可用 · 10ms"}
         ]}
-        widgets = []
-        buttons = {}
-
-        def widget(*_args, **_kwargs):
-            item = MagicMock()
-            widgets.append(item)
-            return item
-
-        def button(_parent, label, invoke, **_kwargs):
-            buttons[label] = SimpleNamespace(invoke=invoke, widget=MagicMock())
-            return buttons[label].widget
-
-        with patch.object(dialogs.tk, "Frame", side_effect=widget), \
-                patch.object(dialogs.tk, "Label", side_effect=widget), \
-                patch.object(dialogs.tk, "Canvas", side_effect=widget), \
-                patch.object(dialogs.tk, "Scrollbar", side_effect=widget), \
-                patch.object(dialogs, "screen_bounds", return_value=(0, 0, 1280, 720)), \
-                patch.object(dialogs, "button", side_effect=button), \
-                patch.object(dialogs, "run_background") as background, \
-                patch.object(dialogs, "run_full_diagnostics", return_value=result) as diagnostics:
-            dialogs.Dialogs.open_diagnostics(app)
+        with patch.object(diag_page.tk, "Frame"), patch.object(diag_page.tk, "Label"), \
+                patch.object(diag_page, "adaptive_wrap"), patch.object(diag_page, "button"), \
+                patch.object(diag_page, "OrbitGauge"), patch.object(diag_page, "make_scrollable",
+                                                                   return_value=(MagicMock(),) * 3), \
+                patch.object(diag_page, "run_background") as background, \
+                patch.object(diag_page, "run_full_diagnostics", return_value=result) as diagnostics:
+            page = diag_page.DiagnosticsTab(app, MagicMock())
+            page.on_show()
             diagnostics.assert_not_called()
-            buttons["复制报告"].widget.configure.assert_called_with(state="disabled")
+            page.copy_btn.configure.assert_any_call(state="disabled")
             root, window, work, done = background.call_args.args
             self.assertIs(root, app.root)
-            self.assertIs(window, app._make_dialog.return_value)
+            self.assertIs(window, page.frame)
             done(work(), None)
             diagnostics.assert_called_once_with(info, "test-key", use_cache=True)
             app._refresh_ip_assessment.assert_called_once_with(info, proof, result)
-        buttons["复制报告"].widget.configure.assert_called_with(state="normal")
-        buttons["复制报告"].invoke()
+        page.copy_btn.configure.assert_any_call(state="normal")
+        page.copy_report()
         report = app._clipboard.call_args.args[0]
         for text in ("综合风险分：20/100", "扣分项：IPv4/IPv6", "原生判定：注册地未知",
                      "双栈泄漏：检测到分流", "DNS 出口：上游出口未知", "GitHub：可用 · 10ms",
-                     "多源验证：1/3 源", "DNSBL：0/3", "线路属性 0/35", "信誉与黑名单 0/45",
-                     "匿名与代理 0/45", "原生与环境一致 20/25", "AI 平台实测风控 0/20"):
+                     "DNSBL：0/3", "线路属性：0/35", "信誉与黑名单：0/45",
+                     "匿名与代理：0/45", "原生与环境一致：20/25", "AI 平台实测风控：0/20"):
             self.assertIn(text, report)
-        self.assertTrue(any(item.place.call_args and item.place.call_args.kwargs["relwidth"] == 0.2
-                            for item in widgets))
-        self.assertTrue(any(item.configure.call_args
-                            and item.configure.call_args.kwargs.get("text") == "风险分 20/100 · 机房 / 注意"
-                            for item in widgets))
+        page.bar_fill.place.assert_called_with(relx=0, rely=0, relwidth=0.2, relheight=1)
+        page.score_label.configure.assert_any_call(text="综合风险：20 / 100 · 机房 / 注意",
+                                                   fg=app.palette["warn_fg"])

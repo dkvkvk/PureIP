@@ -7,12 +7,11 @@ import socket
 import ssl
 import time
 import urllib.parse
-from collections import OrderedDict
 from functools import partial
-from threading import Lock
 from typing import NamedTuple
 
-from .api import _ssl_context
+from .cache import TTLCache
+from .net import get_ssl_context as _ssl_context
 from .concurrency import parallel
 from .reputation import cached_web_signals
 from .status import STATUS_CLEAN, STATUS_RISK, STATUS_WARN
@@ -52,9 +51,8 @@ SHARED_HOSTS = ("google.com", "github.com", "microsoft.com", "sharepoint.com", "
                 "forms.gle", "linktr.ee", "bit.ly", "tinyurl.com", "drive.google.com")
 FAKE_NET = ipaddress.ip_network("198.18.0.0/15")
 _CACHE_TTL = 600
-_cache_lock = Lock()
-_urls = OrderedDict()
-_endpoints = OrderedDict()
+_urls = TTLCache(256, _CACHE_TTL)
+_endpoints = TTLCache(256, _CACHE_TTL)
 
 
 def _ip(host):
@@ -159,23 +157,6 @@ def parse_phishing_feed(lines):
 
 _OPENPHISH = TextFeed("https://openphish.com/feed.txt", parse_phishing_feed,
                       (frozenset(), frozenset()), 7200, 5)
-
-
-def _get_cached(cache, key):
-    with _cache_lock:
-        value = cache.get(key)
-        if value and value[0] > time.monotonic():
-            cache.move_to_end(key)
-            return value[1]
-        return None
-
-
-def _put_cached(cache, key, value, ttl):
-    with _cache_lock:
-        cache[key] = time.monotonic() + ttl, value
-        cache.move_to_end(key)
-        if len(cache) > 256:
-            cache.popitem(last=False)
 
 
 def _url_signals(target):
@@ -293,7 +274,7 @@ def analyze_url(raw_url, *, check_tls=True, check_ip=True, use_cache=True) -> di
     check_tls = bool(check_tls and target.scheme == "https")
     digest = hashlib.sha256(target.key.encode("utf-8", "surrogatepass")).digest()
     key = (digest, target.credentials, target.unicode_host, check_tls, bool(check_ip))
-    cached = _get_cached(_urls, key) if use_cache else None
+    cached = _urls.get(key) if use_cache else None
     if cached:
         return dict(cached, reasons=list(cached["reasons"]))
     findings = _url_signals(target)
@@ -308,11 +289,11 @@ def analyze_url(raw_url, *, check_tls=True, check_ip=True, use_cache=True) -> di
     ip_detail = "未检查落地 IP"
     if (check_ip or check_tls) and not listed and not target.credentials and sum(p for _, p in findings) < 60:
         endpoint_key = target.host, target.port, check_tls
-        endpoint = _get_cached(_endpoints, endpoint_key) if use_cache else None
+        endpoint = _endpoints.get(endpoint_key) if use_cache else None
         if endpoint is None:
             endpoint, = parallel([partial(_inspect_endpoint, target, check_tls)], 3)
             if endpoint is not None:
-                _put_cached(_endpoints, endpoint_key, endpoint, _CACHE_TTL if endpoint[0] else 60)
+                _endpoints.set(endpoint_key, endpoint, ttl=_CACHE_TTL if endpoint[0] else 60)
         addresses, detail, cert_error = endpoint or ((), "解析或 TLS 握手超时", False)
         if check_tls:
             tls_detail = detail
@@ -335,5 +316,5 @@ def analyze_url(raw_url, *, check_tls=True, check_ip=True, use_cache=True) -> di
                 ip_detail += " · 本机信誉缓存暂无风险信号"
     result = _result(target, findings, tls_detail=tls_detail, ip_detail=ip_detail,
                      feed_hit=listed, feed_available=available)
-    _put_cached(_urls, key, dict(result, reasons=list(result["reasons"])), _CACHE_TTL if available else 60)
+    _urls.set(key, dict(result, reasons=list(result["reasons"])), ttl=_CACHE_TTL if available else 60)
     return result

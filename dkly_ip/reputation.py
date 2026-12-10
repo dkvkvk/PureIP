@@ -10,11 +10,12 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from collections import OrderedDict
 from functools import partial
 from threading import Lock
 
-from .api import ApiError, UA, _ssl_context, lookup_ip
+from .api import ApiError, lookup_ip
+from .cache import TTLCache
+from .net import USER_AGENT as UA, get_ssl_context as _ssl_context, read_bounded
 from .concurrency import parallel
 from .threat_feeds import TOR_SOURCE, get_tor_exits, tor_match
 
@@ -87,7 +88,7 @@ NOT_FOUND = {socket.EAI_NONAME, getattr(socket, "EAI_NODATA", socket.EAI_NONAME)
 SOURCE_TIMEOUT = 5
 CACHE_TTL = 600
 CACHE_SIZE = 256
-_CACHE = OrderedDict()
+_CACHE = TTLCache(CACHE_SIZE, CACHE_TTL)
 _RATE_LIMITS = {}
 _CACHE_LOCK = Lock()
 _NETWORK_ERRORS = (OSError, http.client.HTTPException, ValueError)
@@ -371,7 +372,7 @@ def _get_source(ip, name, timeout, key):
         request.add_unredirected_header("Authorization", "Bearer " + key)
     try:
         with urllib.request.urlopen(request, timeout=timeout, context=_ssl_context()) as response:
-            data = json.loads(response.read(128 * 1024))
+            data = json.loads(read_bounded(response, 128 * 1024))
     except urllib.error.HTTPError as exc:
         with exc:
             if exc.code == 429:
@@ -400,19 +401,15 @@ def _get_source(ip, name, timeout, key):
 def _external_source(ip, name, timeout, use_cache, key=None):
     cache_key = (ip, name, bool(key))
     now = time.monotonic()
+    cached = _CACHE.get(cache_key) if use_cache else None
+    if cached is not None:
+        return cached
     with _CACHE_LOCK:
-        cached = _CACHE.get(cache_key)
-        if use_cache and cached and cached[0] > now:
-            return cached[1]
         if _RATE_LIMITS.get((name, bool(key)), 0) > now:
             return None
     source = _get_source(ip, name, timeout, key)
     if source is not None:
-        with _CACHE_LOCK:
-            _CACHE[cache_key] = time.monotonic() + CACHE_TTL, source
-            _CACHE.move_to_end(cache_key)
-            if len(_CACHE) > CACHE_SIZE:
-                _CACHE.popitem(last=False)
+        _CACHE.set(cache_key, source)
     return source
 
 
@@ -439,20 +436,13 @@ def lookup_reputation(info, *, use_cache=True, timeout=5) -> dict:
                       if report["signals"][key]["hits"])
     if report["dnsbl"]["hits"]:
         flags |= {"dnsbl"}
-    with _CACHE_LOCK:
-        key = (ip, "web-signals", False)
-        _CACHE[key] = (time.monotonic() + CACHE_TTL, flags)
-        _CACHE.move_to_end(key)
-        if len(_CACHE) > CACHE_SIZE:
-            _CACHE.popitem(last=False)
+    _CACHE.set((ip, "web-signals", False), flags)
     return report
 
 
 def cached_web_signals(ip):
     """只读取此前显式 IP 评估留下的风险信号。"""
-    with _CACHE_LOCK:
-        cached = _CACHE.get((ip, "web-signals", False))
-        return cached[1] if cached and cached[0] > time.monotonic() else frozenset()
+    return _CACHE.get((ip, "web-signals", False), frozenset())
 
 
 def lookup_assessment_ip(query, api_key, *, use_cache=False):
@@ -467,7 +457,7 @@ def lookup_assessment_ip(query, api_key, *, use_cache=False):
                 request = urllib.request.Request("https://api64.ipify.org?format=json",
                                                  headers={"User-Agent": UA, "Accept": "application/json"})
                 with urllib.request.urlopen(request, timeout=SOURCE_TIMEOUT, context=_ssl_context()) as response:
-                    address = _public_ip(_mapping(json.loads(response.read(256))).get("ip"))
+                    address = _public_ip(_mapping(json.loads(read_bounded(response, 256))).get("ip"))
                 if address is None:
                     raise ValueError("Missing public IP")
         except _NETWORK_ERRORS:

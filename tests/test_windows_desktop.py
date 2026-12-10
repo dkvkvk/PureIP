@@ -8,6 +8,7 @@ import time
 import tkinter as tk
 import unittest
 from pathlib import Path
+from queue import Queue
 from types import SimpleNamespace
 from unittest.mock import call, patch
 
@@ -38,7 +39,7 @@ class WindowsDesktopTests(unittest.TestCase):
             self.addCleanup(network.stop)
         for name, result in (("is_autostart_enabled", False), ("is_autostart_minimized", False),
                              ("set_autostart", True)):
-            registry = patch("dkly_ip.ui.tabs." + name, return_value=result)
+            registry = patch("dkly_ip.ui.pages.settings." + name, return_value=result)
             registry.start()
             self.addCleanup(registry.stop)
         profile = tempfile.TemporaryDirectory()
@@ -48,11 +49,16 @@ class WindowsDesktopTests(unittest.TestCase):
         self.addCleanup(env.stop)
         self.path = Path(config.config_path())
 
-    def start_app(self, *, scaling=None):
+    def start_app(self, *, scaling=None, withdrawn=False):
         root = tk.Tk()
         self.addCleanup(self.destroy, root)
+        if withdrawn:
+            root.withdraw()
         if scaling is not None:
+            previous_scaling = root.tk.call("tk", "scaling")
             root.tk.call("tk", "scaling", scaling)
+            root.bind("<Destroy>", lambda event: root.tk.call("tk", "scaling", previous_scaling)
+                      if event.widget is root else None, add="+")
         app = App(root)
         self.addCleanup(app.stop_global_hotkey)
         root.update()
@@ -106,7 +112,8 @@ class WindowsDesktopTests(unittest.TestCase):
         config.save_config(dict(cfg, **overrides))
         with patch("dkly_ip.ui.main_window.SystemTray") as tray:
             tray.return_value.active = tray_active
-            tray.return_value.start.return_value = False
+            tray.return_value.start_background.return_value = False
+            tray.return_value.ready = True
             app = self.start_app(scaling=scaling)
         errors = patch.object(app.root, "report_callback_exception")
         callback_errors = errors.start()
@@ -182,8 +189,8 @@ class WindowsDesktopTests(unittest.TestCase):
 
     def test_six_navigation_tabs_and_open_actions_stay_in_single_window(self):
         app = self.start_tab_app()
-        with patch("dkly_ip.ui.tabs.run_full_diagnostics", side_effect=self.diagnostics_result), \
-                patch("dkly_ip.ui.tabs.check_for_update", return_value=UPDATE) as check:
+        with patch("dkly_ip.ui.pages.diagnostics.run_full_diagnostics", side_effect=self.diagnostics_result), \
+                patch("dkly_ip.ui.pages.settings.check_for_update", return_value=UPDATE) as check:
             for tab_id in ("home", "diag", "scan", "guard", "history", "settings"):
                 with self.subTest(nav=tab_id):
                     app._nav_buttons[tab_id].event_generate("<Button-1>")
@@ -206,21 +213,24 @@ class WindowsDesktopTests(unittest.TestCase):
         app = self.start_tab_app(scaling=2.0, geometry="580x500+20+20", web_guard_enabled=True)
         root = app.root
         self.assertAlmostEqual(float(root.tk.call("tk", "scaling")), 2.0, places=1)
-        with patch("dkly_ip.ui.tabs.run_full_diagnostics", side_effect=self.diagnostics_result):
+        with patch("dkly_ip.ui.pages.diagnostics.run_full_diagnostics", side_effect=self.diagnostics_result):
             for tab_id, names in (
+                ("home", ("查询", "本机")),
                 ("diag", ("复制报告", "重新体检")),
                 ("scan", ("导入日志", "开始扫描")),
                 ("guard", ("暂停护盾", "刷新")),
+                ("history", ("清空历史",)),
                 ("settings", ("检查更新", "恢复默认", "保存")),
             ):
                 app.switch_tab(tab_id)
-                tab = app._tabs[tab_id]
+                tab = app._tabs.get(tab_id)
                 if tab_id == "diag":
                     self.wait_for(root, lambda: not tab._running)
                 root.update()
                 for name in names:
                     with self.subTest(tab=tab_id, button=name):
-                        button = self.find_widget(tab.frame, tk.Button, name)
+                        button = (self.find_widget(app.home_page, tk.Label, name) if tab_id == "home"
+                                  else self.find_widget(tab.frame, tk.Button, name))
                         self.assertIsNotNone(button)
                         self.assertTrue(button.winfo_ismapped())
                         for bounds in (root, tab.canvas) if name == "检查更新" else (root,):
@@ -232,6 +242,219 @@ class WindowsDesktopTests(unittest.TestCase):
                                                  bounds.winfo_rooty() + bounds.winfo_height())
                         self.assertGreaterEqual(button.winfo_width(), button.winfo_reqwidth())
                         self.assertGreaterEqual(button.winfo_height(), button.winfo_reqheight())
+        app.quit()
+
+    def test_ctrl_number_shortcuts_switch_six_pages_and_preserve_input(self):
+        app = self.start_tab_app()
+        app.entry.focus_force()
+        app.entry.insert(0, "8.8.8.8")
+        with patch("dkly_ip.ui.pages.diagnostics.run_full_diagnostics", side_effect=self.diagnostics_result):
+            for index, page in enumerate(("home", "diag", "scan", "guard", "history", "settings"), 1):
+                app.root.focus_force()
+                app.root.event_generate("<Control-Key-%d>" % index)
+                self.assert_active_tab(app, page)
+        self.assertEqual(app.entry.get(), "8.8.8.8")
+        app.quit()
+
+    def test_ctrl_f_focuses_home_and_history_search(self):
+        app = self.start_tab_app()
+        for page in ("home", "history"):
+            app.switch_tab(page)
+            app.root.update()
+            app.root.focus_force()
+            app.root.event_generate("<Control-f>")
+            app.root.update()
+            expected = app.entry if page == "home" else app._tabs["history"].search_entry
+            self.assertIs(app.root.focus_get(), expected)
+        app.quit()
+
+    def test_refresh_shortcuts_use_the_active_page(self):
+        app = self.start_tab_app()
+        with patch.object(app, "check_self_ip") as check:
+            app.root.focus_force()
+            app.root.event_generate("<F5>")
+            check.assert_called_once_with()
+        with patch("dkly_ip.ui.pages.diagnostics.run_full_diagnostics", side_effect=self.diagnostics_result):
+            app.open_diagnostics()
+            page = app._tabs["diag"]
+            self.wait_for(app.root, lambda: not page._running)
+            with patch.object(page, "run") as run:
+                app.root.event_generate("<Control-r>")
+                run.assert_called_once_with()
+        app.open_web_guard()
+        with patch.object(app._tabs["guard"], "refresh") as refresh:
+            app.root.event_generate("<F5>")
+            refresh.assert_called_once_with()
+        app.quit()
+
+    def test_escape_closes_the_guide_before_collapsing_the_main_window(self):
+        app = self.start_tab_app()
+        app.open_guide()
+        app.root.update()
+        guide = app._dialogs["PureIP 新手引导"]
+        guide.event_generate("<Escape>")
+        app.root.update()
+        self.assertFalse(guide.winfo_exists())
+        self.assertIsNone(app._guide_reposition)
+        self.assertFalse(app.collapsed)
+        app.root.focus_force()
+        app.root.event_generate("<Escape>")
+        app.root.update()
+        self.assertTrue(app.collapsed)
+        app.quit()
+
+    def test_hidden_diagnostics_gauge_pauses_and_resumes_until_result(self):
+        app = self.start_tab_app()
+        finish = threading.Event()
+        self.addCleanup(finish.set)
+
+        def diagnostics(*args, **kwargs):
+            finish.wait(3)
+            return self.diagnostics_result(*args, **kwargs)
+
+        with patch("dkly_ip.ui.pages.diagnostics.run_full_diagnostics", side_effect=diagnostics):
+            app.open_diagnostics()
+            app.root.update()
+            page = app._tabs["diag"]
+            gauge = page.diag_gauge
+            first = gauge._spin_job
+            self.assertIsNotNone(first)
+            app.switch_tab("home")
+            app.root.update()
+            self.assertIsNone(gauge._spin_job)
+            self.assertNotIn(first, self.pending_timers(app.root))
+            app.open_diagnostics()
+            app.root.update()
+            self.assertIsNotNone(gauge._spin_job)
+            finish.set()
+            self.wait_for(app.root, lambda: not page._running)
+            self.assertIsNone(gauge._spin_job)
+        app.quit()
+
+    def test_home_gauge_pauses_in_orb_and_tray_and_releases_on_destroy(self):
+        app = self.start_tab_app(tray_active=True)
+        gauge = app.orbit_gauge
+        gauge.set_state(None, STATUS_BUSY)
+        self.assertIsNotNone(gauge._spin_job)
+        app.collapse(True)
+        app.root.update()
+        self.assertIsNone(gauge._spin_job)
+        app.collapse(False)
+        app.root.update()
+        self.assertIsNotNone(gauge._spin_job)
+        app.hide_to_tray()
+        app.root.update()
+        self.assertIsNone(gauge._spin_job)
+        app.activate()
+        app.root.update()
+        timer = gauge._spin_job
+        self.assertIsNotNone(timer)
+        app.quit()
+        self.assertNotIn(timer, self.pending_timers(app.root))
+
+    def test_shutdown_cancels_startup_shape_and_service_jobs(self):
+        app = self.start_tab_app(onboarding_done=False, auto_check_update=True, web_guard_enabled=True)
+        root = app.root
+        pending = set()
+        for field in ("_tray_poll", "_hotkey_poll", "_monitor_job", "_shrink_job"):
+            job = root.after(3000, lambda: None)
+            setattr(app, field, job)
+            pending.add(job)
+        app.handle_launch([], initial=True)
+        app.listen_for_launches(Queue(), [])
+        app._schedule_shape(100, 100)
+        app.open_help()
+        pending.update(self.pending_timers(root))
+        self.assertGreaterEqual(len(pending), 9)
+        app.quit()
+        self.assertFalse(pending & self.pending_timers(root))
+
+    def test_shape_recalculation_ignores_moves_and_coalesces_size_changes(self):
+        app = self.start_tab_app()
+        root = app.root
+        with patch("dkly_ip.ui.main_window.apply_window_shape") as apply_shape:
+            root.geometry("+35+55")
+            root.update()
+            apply_shape.assert_not_called()
+            root.geometry("650x550")
+            root.geometry("685x570")
+            root.update()
+            apply_shape.assert_called_once_with(root, "round", 685, 570, radius=24)
+        app.quit()
+
+    def test_adaptive_wrap_tracks_resize_across_all_four_themes(self):
+        app = self.start_tab_app(scaling=2.0, geometry="580x500+20+20")
+        with patch("dkly_ip.ui.pages.diagnostics.run_full_diagnostics", side_effect=self.diagnostics_result):
+            for theme in THEMES:
+                app.set_theme(theme)
+                for page, label in (
+                    ("home", lambda: app.sub_label),
+                    ("diag", lambda: app._tabs["diag"].source_label),
+                    ("settings", lambda: app._tabs["settings"].live_summary),
+                ):
+                    with self.subTest(theme=theme, page=page):
+                        app.switch_tab(page)
+                        current = label()
+                        widths = []
+                        for width in (580, 720):
+                            app.root.geometry("%dx500" % width)
+                            app.root.update()
+                            wrap = app.root.winfo_pixels(current.cget("wraplength"))
+                            self.assertGreater(wrap, 0)
+                            self.assertLessEqual(wrap, current.winfo_width())
+                            widths.append(wrap)
+                        self.assertGreater(widths[1], widths[0])
+        app.quit()
+
+    def test_primary_controls_fit_at_windows_dpi_percentages(self):
+        with patch("dkly_ip.ui.pages.diagnostics.run_full_diagnostics", side_effect=self.diagnostics_result):
+            for percent in (100, 125, 150, 200):
+                app = self.start_tab_app(scaling=percent * 4 / 300, geometry="580x500+20+20")
+                self.assertGreaterEqual(app.search_row.winfo_height(), app.entry.winfo_reqheight())
+                for page, text in (("diag", "复制报告"), ("scan", "开始扫描"),
+                                   ("guard", "刷新"), ("history", "清空历史"), ("settings", "保存")):
+                    with self.subTest(percent=percent, page=page):
+                        app.switch_tab(page)
+                        app.root.update()
+                        button = self.find_widget(app._tabs[page].frame, tk.Button, text)
+                        self.assertTrue(button.winfo_ismapped())
+                        self.assertGreaterEqual(button.winfo_width(), button.winfo_reqwidth())
+                        self.assertGreaterEqual(button.winfo_height(), button.winfo_reqheight())
+                        self.assertLessEqual(button.winfo_rootx() + button.winfo_width(),
+                                             app.root.winfo_rootx() + app.root.winfo_width())
+                        self.assertLessEqual(button.winfo_rooty() + button.winfo_height(),
+                                             app.root.winfo_rooty() + app.root.winfo_height())
+                app.quit()
+
+    def test_minimized_start_waits_for_tray_readiness_before_mapping(self):
+        config.save_config({"global_hotkey": False, "auto_check_self": False, "auto_check_update": False,
+                            "web_guard_enabled": False})
+        with patch("dkly_ip.ui.main_window.SystemTray") as tray:
+            tray.return_value.ready = False
+            tray.return_value.active = False
+            tray.return_value.start_background.return_value = True
+            tray.return_value.actions = Queue()
+            app = self.start_app(withdrawn=True)
+            app.listen_for_launches(Queue(), ["--minimized"])
+            self.wait_for(app.root, lambda: app._instance_job is not None)
+            self.assertEqual(app.root.state(), "withdrawn")
+            tray.return_value.ready = True
+            tray.return_value.active = True
+            self.wait_for(app.root, lambda: app.btn_tray is not None)
+            self.assertEqual(app.root.state(), "withdrawn")
+        app.quit()
+
+    def test_carbon_switch_refreshes_window_dialog_and_tray_icon_pack(self):
+        app = self.start_tab_app()
+        app.open_help()
+        help_window = app._dialogs["帮助"]
+        with patch("dkly_ip.ui.main_window.set_icon") as icons:
+            app.set_theme("carbon")
+            icons.assert_has_calls((call(app.root, pack="carbon"), call(help_window, pack="carbon")))
+            app._tray.set_icon_pack.assert_called_with("carbon")
+            app.set_theme("snow")
+            self.assertIn(call(app.root, pack=""), icons.call_args_list)
+            app._tray.set_icon_pack.assert_called_with("")
         app.quit()
 
     def assert_carbon(self, app):
@@ -279,10 +502,11 @@ class WindowsDesktopTests(unittest.TestCase):
             finish.wait(3)
             return self.diagnostics_result(*args, **kwargs)
 
-        with patch("dkly_ip.ui.tabs.run_full_diagnostics", side_effect=diagnostics):
+        with patch("dkly_ip.ui.pages.diagnostics.run_full_diagnostics", side_effect=diagnostics):
             previous_timers = self.pending_timers(app.root)
             app.open_diagnostics()
             self.assertTrue(started.wait(1))
+            app.root.update()
             old = app._tabs["diag"]
             old.diag_gauge.set_state(None, STATUS_BUSY)
             old_timers = self.pending_timers(app.root) - previous_timers
@@ -310,9 +534,9 @@ class WindowsDesktopTests(unittest.TestCase):
             written.set()
             return str(staged)
 
-        with patch("dkly_ip.ui.tabs.running_executable", return_value=executable), \
-                patch("dkly_ip.ui.tabs.stage_release_asset", side_effect=download), \
-                patch("dkly_ip.ui.tabs.launch_windows_update") as launch:
+        with patch("dkly_ip.ui.pages.settings.running_executable", return_value=executable), \
+                patch("dkly_ip.ui.pages.settings.stage_release_asset", side_effect=download), \
+                patch("dkly_ip.ui.pages.settings.launch_windows_update") as launch:
             for cancel_in_settings in (False, True):
                 with self.subTest(cancel_in_settings=cancel_in_settings):
                     written.clear()
@@ -353,7 +577,7 @@ class WindowsDesktopTests(unittest.TestCase):
             finish.wait(3)
             return {"entries": entries, "summary": summarize_scan(entries)}
 
-        with patch("dkly_ip.ui.tabs.scan_ips_batch", side_effect=scan) as scans:
+        with patch("dkly_ip.ui.pages.scanner.scan_ips_batch", side_effect=scan) as scans:
             tab.go_btn.invoke()
             self.wait_for(app.root, lambda: tab.summary_label.cget("text") == "正在扫描… 2 / 3")
             self.assertEqual(scans.call_args.args, ([ip for ip, _, _ in pairs], None))
@@ -375,6 +599,7 @@ class WindowsDesktopTests(unittest.TestCase):
                     self.assertEqual(ip in rows, ip in ips)
                 if mode != "clean":
                     self.assertIn("2x", rows)
+        tab.result.see("3.0")
         app.root.update()
         x, y, _, _ = tab.result.bbox("3.0")
         with patch.object(app, "run_query") as query:
@@ -391,7 +616,7 @@ class WindowsDesktopTests(unittest.TestCase):
             cancel_event.wait(3)
             return {"entries": [], "summary": summarize_scan([])}
 
-        with patch("dkly_ip.ui.tabs.scan_ips_batch", side_effect=scan):
+        with patch("dkly_ip.ui.pages.scanner.scan_ips_batch", side_effect=scan):
             for finish in (app.cycle_theme, app.quit):
                 with self.subTest(action=finish.__name__):
                     app.open_bulk()
@@ -499,7 +724,7 @@ class WindowsDesktopTests(unittest.TestCase):
         silent = self.find_widget(tab.frame, tk.Checkbutton, "开机时静默隐藏到托盘")
         save = self.find_widget(tab.frame, tk.Button, "保存")
         self.assertEqual(silent.cget("state"), "disabled")
-        with patch("dkly_ip.ui.tabs.set_autostart", return_value=True) as set_autostart:
+        with patch("dkly_ip.ui.pages.settings.set_autostart", return_value=True) as set_autostart:
             save.invoke()
             set_autostart.assert_not_called()
             auto.invoke()
@@ -543,6 +768,7 @@ class WindowsDesktopTests(unittest.TestCase):
     def test_windows_hotkey_settings_apply_immediately_and_quit_releases_registration(self):
         config.save_config({"clipboard_hint": False})
         app = self.start_app()
+        self.wait_for(app.root, lambda: app._hotkey.active)
         competitor = win_hotkey.GlobalHotkey(lambda: None)
         self.addCleanup(competitor.stop)
         self.assertFalse(competitor.start(), "应用应当占用默认快捷键")
@@ -564,6 +790,8 @@ class WindowsDesktopTests(unittest.TestCase):
             toggle.invoke()
             self.find_widget(dialog, tk.Button, "保存").invoke()
             self.assertIs(config.load_config()["global_hotkey"], enabled)
+            if enabled:
+                self.wait_for(app.root, lambda: app._hotkey.active)
             self.assertEqual(competitor.start(), not enabled)
             competitor.stop()
 
@@ -571,6 +799,7 @@ class WindowsDesktopTests(unittest.TestCase):
         self.assertFalse(app._hotkey._thread.is_alive())
         self.assertTrue(competitor.start(), "退出后应立即释放快捷键")
         conflicting = self.start_app()
+        self.wait_for(conflicting.root, lambda: "已被占用" in conflicting.status.cget("text"))
         self.assertIn("全局快捷键 Ctrl+Alt+I 已被占用", conflicting.status.cget("text"))
         conflicting.quit()
         self.assertFalse((self.path.parent / "error.log").exists())
@@ -650,7 +879,7 @@ class WindowsDesktopTests(unittest.TestCase):
         env = check_environment(info, local_offset=0, sys_locale="en-US")
         score = assess_ip(info, env, evidence)
         completed = {"risk": score, "reputation": evidence, "env": env, "probes": []}
-        with patch("dkly_ip.ui.tabs.run_full_diagnostics", return_value=completed):
+        with patch("dkly_ip.ui.pages.diagnostics.run_full_diagnostics", return_value=completed):
             app.open_diagnostics()
             dialog = app._tabs["diag"].frame
             copy = self.find_widget(dialog, tk.Button, "复制报告")
@@ -678,7 +907,7 @@ class WindowsDesktopTests(unittest.TestCase):
                    "headline": "可疑网页", "score": 35, "scheme": "https", "tls_detail": "测试证书",
                    "ip_detail": "测试地址", "reasons": ["测试原因"], "feed_hit": False,
                    "feed_available": True, "skipped": False}
-        with patch("dkly_ip.ui.main_window.analyze_url", return_value=fixture) as analyze:
+        with patch("dkly_ip.ui.home_view.analyze_url", return_value=fixture) as analyze:
             url = "https://sample.example/path?not-for-history=1"
             app._query_text.set(url)
             app.run_query()
@@ -723,7 +952,7 @@ class WindowsDesktopTests(unittest.TestCase):
                             "clipboard_hint": False, "monitor_interval": 300})
         app = self.start_app()
         app.root.tk.call("tk", "scaling", 2.0)
-        with patch("dkly_ip.ui.tabs.is_autostart_enabled", return_value=False):
+        with patch("dkly_ip.ui.pages.settings.is_autostart_enabled", return_value=False):
             app.open_settings()
             dialog = app._tabs["settings"].frame
             app.root.update()
@@ -736,7 +965,7 @@ class WindowsDesktopTests(unittest.TestCase):
                 action = self.find_widget(dialog, tk.Button, name)
                 self.assertTrue(action.winfo_ismapped())
             cache = self.find_widget(dialog, tk.Button, "清缓存")
-            with patch("dkly_ip.ui.tabs.clear_cache") as clear:
+            with patch("dkly_ip.ui.pages.settings.clear_all_caches") as clear:
                 cache.invoke()
                 clear.assert_called_once()
             self.assertTrue(any("已清空" in label for label in self.labels(dialog)))
@@ -767,7 +996,7 @@ class WindowsDesktopTests(unittest.TestCase):
         config.save_config({"global_hotkey": False, "auto_check_self": False,
                             "web_guard_enabled": False, "onboarding_done": True})
         app = self.start_app()
-        with patch("dkly_ip.ui.main_window.check_for_update", return_value=UPDATE) as check, \
+        with patch("dkly_ip.ui.desktop_services.check_for_update", return_value=UPDATE) as check, \
                 patch.object(app._tray, "notify") as notify:
             self.startup_check_now(app)
             self.wait_for(app.root, lambda: notify.called)
@@ -785,10 +1014,10 @@ class WindowsDesktopTests(unittest.TestCase):
         app.quit()
 
         restarted = self.start_app()
-        with patch("dkly_ip.ui.main_window.check_for_update", return_value=UPDATE), \
+        with patch("dkly_ip.ui.desktop_services.check_for_update", return_value=UPDATE), \
                 patch.object(restarted, "_show_update_badge", wraps=restarted._show_update_badge) as badge, \
                 patch.object(restarted._tray, "notify") as notify, \
-                patch("dkly_ip.ui.main_window.run_background", side_effect=lambda _r, _w, work, done: done(work(), None)):
+                patch("dkly_ip.ui.desktop_services.run_background", side_effect=lambda _r, _w, work, done: done(work(), None)):
             self.startup_check_now(restarted)
             self.wait_for(restarted.root, lambda: restarted._update_job is None)
             badge.assert_not_called()
@@ -807,9 +1036,9 @@ class WindowsDesktopTests(unittest.TestCase):
                 stopped.set()
             raise UpdateCancelled("已取消下载")
 
-        with patch("dkly_ip.ui.tabs.running_executable", return_value=None), \
-                patch("dkly_ip.ui.tabs.filedialog.asksaveasfilename", return_value=str(self.path.parent / "new.exe")), \
-                patch("dkly_ip.ui.tabs.download_release_asset", side_effect=download):
+        with patch("dkly_ip.ui.pages.settings.running_executable", return_value=None), \
+                patch("dkly_ip.ui.pages.settings.filedialog.asksaveasfilename", return_value=str(self.path.parent / "new.exe")), \
+                patch("dkly_ip.ui.pages.settings.download_release_asset", side_effect=download):
             app.open_update_dialog(UPDATE)
             dialog = app._tabs["settings"].frame
             self.find_widget(dialog, tk.Button, "下载新版 EXE").invoke()
@@ -830,9 +1059,9 @@ class WindowsDesktopTests(unittest.TestCase):
         app = self.start_app()
         executable = str(self.path.parent / "PureIP.exe")
         staged = str(self.path.parent / "pureip-update-test.exe.new")
-        with patch("dkly_ip.ui.tabs.running_executable", return_value=executable), \
-                patch("dkly_ip.ui.tabs.stage_release_asset", return_value=staged) as stage, \
-                patch("dkly_ip.ui.tabs.launch_windows_update") as launch, \
+        with patch("dkly_ip.ui.pages.settings.running_executable", return_value=executable), \
+                patch("dkly_ip.ui.pages.settings.stage_release_asset", return_value=staged) as stage, \
+                patch("dkly_ip.ui.pages.settings.launch_windows_update") as launch, \
                 patch.object(app, "quit") as quit_app:
             app.open_update_dialog(UPDATE)
             dialog = app._tabs["settings"].frame
@@ -843,10 +1072,10 @@ class WindowsDesktopTests(unittest.TestCase):
             launch.assert_called_once_with(executable, staged)
             quit_app.assert_called_once()
 
-        with patch("dkly_ip.ui.tabs.running_executable", return_value=executable), \
-                patch("dkly_ip.ui.tabs.stage_release_asset", side_effect=UpdateDestinationError), \
-                patch("dkly_ip.ui.tabs.filedialog.asksaveasfilename", return_value="") as save_as, \
-                patch("dkly_ip.ui.tabs.launch_windows_update") as launch:
+        with patch("dkly_ip.ui.pages.settings.running_executable", return_value=executable), \
+                patch("dkly_ip.ui.pages.settings.stage_release_asset", side_effect=UpdateDestinationError), \
+                patch("dkly_ip.ui.pages.settings.filedialog.asksaveasfilename", return_value="") as save_as, \
+                patch("dkly_ip.ui.pages.settings.launch_windows_update") as launch:
             app._rebuild_tabs_for_theme()
             app.open_update_dialog(UPDATE)
             dialog = app._tabs["settings"].frame

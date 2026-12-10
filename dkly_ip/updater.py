@@ -7,7 +7,6 @@ import http.client
 import json
 import os
 import re
-import ssl
 import stat
 import subprocess
 import sys
@@ -19,6 +18,7 @@ import urllib.request
 from contextlib import suppress
 
 from . import __version__
+from .net import USER_AGENT, get_ssl_context as _ssl_context, read_bounded
 
 GITHUB_REPO = "dkvkvk/PureIP"
 RELEASE_API = "https://api.github.com/repos/%s/releases/latest" % GITHUB_REPO
@@ -26,7 +26,6 @@ RELEASES_PAGE = "https://github.com/%s/releases" % GITHUB_REPO
 DEFAULT_ASSET_NAME = "PureIP.exe"
 CHECKSUM_NAME = "SHA256SUMS.txt"
 CHECKSUM_SINCE = (2, 7, 0)
-USER_AGENT = "PureIP/%s" % __version__
 TAG = r"v[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}"
 TRANSFER_ERRORS = (OSError, http.client.HTTPException)
 UPDATE_BACKUP = re.compile(r"pureip-update-[a-z0-9_]{8}\.exe\.new\.bak\Z")
@@ -42,12 +41,6 @@ class UpdateCancelled(UpdateError):
 
 class UpdateDestinationError(UpdateError):
     """当前目录不能创建或保存更新文件。"""
-
-
-def _ssl_context():
-    ctx = ssl.create_default_context()
-    ctx.options |= getattr(ssl, "OP_IGNORE_UNEXPECTED_EOF", 0)
-    return ctx
 
 
 def parse_version(text) -> tuple:
@@ -92,7 +85,7 @@ def check_for_update(current_version=__version__, *, timeout=6) -> dict:
     )
     try:
         with urllib.request.urlopen(req, timeout=timeout, context=_ssl_context()) as resp:
-            data = json.loads(resp.read(256 * 1024))
+            data = json.loads(read_bounded(resp, 256 * 1024))
         if isinstance(data, dict):
             tag = data.get("tag_name")
             if isinstance(tag, str) and re.fullmatch(TAG, tag):
@@ -137,7 +130,7 @@ def _expected_sha256(url, timeout, required, cancel_event):
     try:
         with urllib.request.urlopen(req, timeout=timeout, context=_ssl_context()) as response:
             _check_asset_response(response, url)
-            data = response.read(65537)
+            data = read_bounded(response, 65536)
     except urllib.error.HTTPError as exc:
         exc.close()
         _check_cancel(cancel_event)
@@ -147,9 +140,10 @@ def _expected_sha256(url, timeout, required, cancel_event):
     except TRANSFER_ERRORS as exc:
         _check_cancel(cancel_event)
         raise UpdateError("无法下载 SHA256SUMS.txt，更新未保存") from exc
+    except ValueError as exc:
+        _check_cancel(cancel_event)
+        raise UpdateError("SHA256SUMS.txt 大小异常，更新未保存") from exc
     _check_cancel(cancel_event)
-    if len(data) > 65536:
-        raise UpdateError("SHA256SUMS.txt 大小异常，更新未保存")
     try:
         lines = data.decode("utf-8-sig").splitlines()
     except UnicodeError as exc:

@@ -30,7 +30,8 @@ class ReputationTests(unittest.TestCase):
             guard.start()
             self.addCleanup(guard.stop)
         self.isolate(patch.dict(os.environ, {"PUREIP_IPAPI_IS_KEY": ""}))
-        self.isolate(patch.object(reputation, "_CACHE", reputation.OrderedDict()))
+        self.now = 100
+        self.isolate(patch.object(reputation, "_CACHE", reputation.TTLCache(256, 600, clock=lambda: self.now)))
         self.isolate(patch.object(reputation, "_RATE_LIMITS", {}))
         self.isolate(patch.object(reputation, "get_tor_exits", return_value=frozenset()))
 
@@ -197,8 +198,7 @@ class ReputationTests(unittest.TestCase):
             self.assertEqual(net.call_count, 2)
             reputation.lookup_reputation(info, use_cache=False)
             self.assertEqual(net.call_count, 4)
-            for cache_key, (_, value) in reputation._CACHE.copy().items():
-                reputation._CACHE[cache_key] = 0, value
+            self.now += 601
             reputation.lookup_reputation(info)
             self.assertEqual(net.call_count, 6)
             self.assertEqual(dnsbl.call_count, 4)

@@ -15,10 +15,12 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import datetime
-from functools import lru_cache, partial
+from functools import partial
 from typing import Optional, Tuple
 
-from .api import ApiError, UA, _ssl_context, lookup_ip
+from .api import ApiError, lookup_ip
+from .cache import TTLCache
+from .net import USER_AGENT as UA, get_ssl_context as _ssl_context, read_bounded
 from .concurrency import parallel as _parallel
 from .formatting import format_tz_offset
 from .reputation import build_reputation, lookup_reputation
@@ -68,18 +70,25 @@ def _remaining(deadline):
     return timeout
 
 
-@lru_cache(maxsize=128)
+_RDAP = TTLCache(128, 3600)
+
+
 def _rdap_network(ip, timeout):
+    cached = _RDAP.get(ip)
+    if cached is not None:
+        return cached
     request = urllib.request.Request(
         "https://rdap.org/ip/" + ip,
         headers={"User-Agent": UA, "Accept": "application/rdap+json"},
     )
     with urllib.request.urlopen(request, timeout=timeout, context=_ssl_context()) as response:
-        network = json.loads(response.read(256 * 1024))
+        network = json.loads(read_bounded(response, 256 * 1024))
     if not isinstance(network, dict):
         return None, None
     name = network.get("name")
-    return _country_code(network.get("country")), name if isinstance(name, str) else None
+    result = _country_code(network.get("country")), name if isinstance(name, str) else None
+    _RDAP.set(ip, result, ttl=3600 if result[0] else 60)
+    return result
 
 
 def check_native_ip(ip_info, timeout=5) -> Tuple[Optional[str], str]:

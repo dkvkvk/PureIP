@@ -8,7 +8,7 @@ from queue import Empty, Queue
 from ..status import STATUS_BUSY, STATUS_CLEAN, STATUS_IDLE, STATUS_RISK, STATUS_WARN
 from ..win_tray import resolve_icon_path
 from ..winapi import bind
-from .theme import (ACCENT, BRAND_GRADIENT, CARD, CARD2, DIM, GREEN, LINE, MUTED, RED,
+from .theme import (ACCENT, BRAND_GRADIENT, CARD, DIM, GREEN, LINE, MUTED, RED,
                     STATUS_GRADIENTS, lerp_hex)
 
 
@@ -32,6 +32,16 @@ def button(parent, text, command, *, bg, fg, font, padx=12, pady=5,
         btn.bind("<Enter>", lambda e: btn.configure(bg=hover_bg) if str(btn.cget("state")) == "normal" else None)
         btn.bind("<Leave>", lambda e: btn.configure(bg=bg))
     return btn
+
+
+def context_menu(parent, palette):
+    menu = getattr(parent, "_pureip_context_menu", None)
+    if menu is None:
+        menu = parent._pureip_context_menu = tk.Menu(parent, tearoff=0, bd=0)
+    menu.delete(0, "end")
+    menu.configure(bg=palette["card"], fg=palette["fg"], activebackground=palette["accent"],
+                   activeforeground=palette["accent_fg"])
+    return menu
 
 
 def make_scrollable(parent, bg):
@@ -62,10 +72,10 @@ def card(parent):
     return frame
 
 
-def set_icon(window, level=None):
+def set_icon(window, level=None, pack=""):
     if sys.platform != "win32":
         return
-    path = resolve_icon_path(level)
+    path = resolve_icon_path(level, pack=pack)
     if path:
         try:
             window.iconbitmap(path)
@@ -275,6 +285,8 @@ class OrbitGauge(tk.Canvas):
         self._level = STATUS_IDLE
         self._angle = 45
         self._spin_job = None
+        self.bind("<Map>", lambda _event: self._start_spin(), add="+")
+        self.bind("<Unmap>", lambda _event: self._stop_spin(), add="+")
         self.bind("<Destroy>", lambda _event: self._stop_spin(), add="+")
         self._draw()
 
@@ -288,13 +300,14 @@ class OrbitGauge(tk.Canvas):
         self._score = score
         self._level = level or STATUS_IDLE
         if self._level == STATUS_BUSY:
+            self._draw()
             self._start_spin()
         else:
             self._stop_spin()
             self._draw()
 
     def _start_spin(self):
-        if self._spin_job is not None:
+        if self._spin_job is not None or self._level != STATUS_BUSY or not self.winfo_ismapped():
             return
         self._tick_spin()
 
@@ -307,8 +320,8 @@ class OrbitGauge(tk.Canvas):
             self._spin_job = None
 
     def _tick_spin(self):
-        if not self.winfo_exists():
-            self._spin_job = None
+        self._spin_job = None
+        if self._level != STATUS_BUSY or not self.winfo_ismapped():
             return
         self._angle = (self._angle - 24) % 360
         self._draw()

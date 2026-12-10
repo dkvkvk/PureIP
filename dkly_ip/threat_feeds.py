@@ -2,12 +2,12 @@
 
 import http.client
 import ipaddress
-import time
 import urllib.error
 import urllib.request
 from threading import Lock
 
-from .api import UA, _ssl_context
+from .cache import TTLCache
+from .net import USER_AGENT as UA, get_ssl_context as _ssl_context, read_bounded
 
 
 class TextFeed:
@@ -15,42 +15,37 @@ class TextFeed:
         self.url = url
         self.parse = parse
         self.empty = empty
-        self.ttl = ttl
         self.timeout = timeout
-        self._value = empty
-        self._fresh_until = 0.0
-        self._retry_at = 0.0
+        self._cache = TTLCache(1, ttl)
         self._refreshing = Lock()
 
     def get(self):
-        now = time.monotonic()
-        if now < self._fresh_until:
-            return self._value
-        if now < self._retry_at or not self._refreshing.acquire(blocking=False):
+        value = self._cache.get("feed")
+        if value is not None:
+            return value
+        if not self._refreshing.acquire(blocking=False):
             return self.empty
         try:
-            now = time.monotonic()
-            if now < self._fresh_until:
-                return self._value
+            value = self._cache.get("feed")
+            if value is not None:
+                return value
             request = urllib.request.Request(self.url, headers={"User-Agent": UA, "Accept": "text/plain"})
             limit = 4 * 1024 * 1024
             with urllib.request.urlopen(request, timeout=self.timeout, context=_ssl_context()) as resp:
-                contents = resp.read(limit + 1)
-            if len(contents) > limit:
-                raise ValueError("feed too large")
+                contents = read_bounded(resp, limit)
             value = self.parse(contents.decode("utf-8-sig", "strict").splitlines())
             if value == self.empty:
                 raise ValueError("empty feed")
-            self._value = value
-            self._fresh_until = time.monotonic() + self.ttl
-            return value
+            self._cache.set("feed", value)
         except urllib.error.HTTPError as exc:
             exc.close()
         except (ValueError, OSError, http.client.HTTPException):
             pass
+        else:
+            return value
         finally:
-            if time.monotonic() >= self._fresh_until:
-                self._retry_at = time.monotonic() + 60
+            if self._cache.get("feed") is None:
+                self._cache.set("feed", self.empty, ttl=60)
             self._refreshing.release()
         return self.empty
 

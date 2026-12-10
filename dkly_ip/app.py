@@ -2,7 +2,6 @@ import os
 import threading
 import time
 import tkinter as tk
-from queue import Empty
 
 from . import __version__
 from .config import config_dir
@@ -49,17 +48,7 @@ def main(argv):
         if executable:
             threading.Thread(target=cleanup_update_backups, args=(executable,), daemon=True).start()
 
-        def poll_launches():
-            try:
-                args = instance.requests.get_nowait()
-            except Empty:
-                pass
-            else:
-                app.handle_launch(args, activate=True)
-            root.after(50, poll_launches)
-
-        root.after(200, lambda: app.handle_launch(argv[1:], initial=True))
-        root.after(200, poll_launches)
+        app.listen_for_launches(instance.requests, argv[1:])
         root.mainloop()
     finally:
         instance.close()
