@@ -69,10 +69,17 @@ class DiagnosticsTab:
         self.reputation = None
         self.probe_results = []
 
-        # 顶部总评 + Open Orbit 圆环仪表 + 操作按钮
+        # 顶部总评 + Open Orbit 圆环仪表 + 操作按钮（右侧按钮先 pack，绝不被左侧文字挤出窗口）
         head = tk.Frame(self.frame, bg=p["bg"])
         head.pack(fill="x", pady=(2, 6))
-        self.diag_gauge = OrbitGauge(head, size=52, bg=p["bg"], palette=p)
+        self.retest_btn = button(head, "重新体检", lambda: self.run(use_cache=False),
+                                 bg=p["accent"], fg=p["accent_fg"], hover_bg=p["accent_hover"],
+                                 font=app.f_ui_s, padx=10, pady=4)
+        self.retest_btn.pack(side="right", anchor="center")
+        self.copy_btn = button(head, "复制报告", self.copy_report, bg=p["card2"], fg=p["fg"],
+                               hover_bg=p["hover"], font=app.f_ui_s, padx=10, pady=4)
+        self.copy_btn.pack(side="right", anchor="center", padx=(0, 6))
+        self.diag_gauge = OrbitGauge(head, size=50, bg=p["bg"], palette=p)
         self.diag_gauge.pack(side="left", padx=(0, 10))
         score_col = tk.Frame(head, bg=p["bg"])
         score_col.pack(side="left", fill="x", expand=True)
@@ -80,15 +87,8 @@ class DiagnosticsTab:
                                     fg=p["fg"], font=app.f_ui_b, anchor="w")
         self.score_label.pack(fill="x")
         self.source_label = tk.Label(score_col, text="", bg=p["bg"], fg=p["muted"],
-                                     font=app.f_tiny, anchor="w")
+                                     font=app.f_tiny, anchor="w", justify="left", wraplength=290)
         self.source_label.pack(fill="x", pady=(2, 0))
-        self.retest_btn = button(head, "重新体检", lambda: self.run(use_cache=False),
-                                 bg=p["accent"], fg=p["accent_fg"], hover_bg=p["accent_hover"],
-                                 font=app.f_ui_s, padx=10, pady=4)
-        self.retest_btn.pack(side="right")
-        self.copy_btn = button(head, "复制报告", self.copy_report, bg=p["card2"], fg=p["fg"],
-                               hover_bg=p["hover"], font=app.f_ui_s, padx=10, pady=4)
-        self.copy_btn.pack(side="right", padx=(0, 6))
 
         bar_bg = tk.Frame(self.frame, bg=p["card2"], height=3)
         bar_bg.pack(fill="x", pady=(0, 8))
@@ -321,13 +321,13 @@ class ScannerTab:
         btnbar = tk.Frame(self.frame, bg=p["bg"])
         btnbar.pack(side="bottom", fill="x", pady=(6, 0))
 
-        # 顶部工具栏
+        # 顶部工具栏（右侧按钮先 pack 防被挤出）
         head = tk.Frame(self.frame, bg=p["bg"])
         head.pack(fill="x", pady=(2, 4))
-        tk.Label(head, text="粘贴 Nginx / SSH / 防火墙日志或导入文件（单次最多 %d 个唯一 IP）" % SCAN_LIMIT,
-                 bg=p["bg"], fg=p["muted"], font=app.f_tiny, anchor="w").pack(side="left")
         button(head, "导入日志", self.import_log, bg=p["card2"], fg=p["fg"],
                hover_bg=p["hover"], font=app.f_ui_s, padx=10, pady=2).pack(side="right")
+        tk.Label(head, text="粘贴日志或导入文件（单次最多 %d 个唯一 IP）" % SCAN_LIMIT,
+                 bg=p["bg"], fg=p["muted"], font=app.f_tiny, anchor="w").pack(side="left", fill="x", expand=True)
 
         self.entry = tk.Text(self.frame, bg=p["card"], fg=p["fg"], insertbackground=p["accent"],
                              relief="flat", font=app.f_mono, height=3,
@@ -670,19 +670,19 @@ class GuardTab:
         app = self.app
         p = app.palette
 
-        # 状态头部卡片
+        # 状态头部卡片（右侧按钮先 pack）
         top_card = _section_card(self.frame, p)
         row = tk.Frame(top_card, bg=p["card"])
         row.pack(fill="x")
-        self.status_lbl = tk.Label(row, text="", bg=p["card"], fg=p["fg"], font=app.f_ui_b, anchor="w")
-        self.status_lbl.pack(side="left")
         self.toggle_btn = button(row, "暂停护盾", self._toggle, bg=p["accent"], fg=p["accent_fg"],
-                                 font=app.f_ui_s, padx=10, pady=3)
+                                 hover_bg=p["accent_hover"], font=app.f_ui_s, padx=10, pady=3)
         self.toggle_btn.pack(side="right")
         if not BROWSER_SUPPORTED:
             self.toggle_btn.configure(state="disabled")
         button(row, "刷新", self.refresh, bg=p["card2"], fg=p["muted"], hover_bg=p["hover"],
                font=app.f_ui_s, padx=8, pady=3).pack(side="right", padx=(0, 6))
+        self.status_lbl = tk.Label(row, text="", bg=p["card"], fg=p["fg"], font=app.f_ui_b, anchor="w")
+        self.status_lbl.pack(side="left", fill="x", expand=True)
         tk.Label(top_card, text="后台静默监测 Chrome / Edge / Firefox / Brave / Tabbit 等浏览器前台网址；安全网页不打扰，发现钓鱼/高危立即弹窗预警。",
                  bg=p["card"], fg=p["dim"], font=app.f_tiny, justify="left", wraplength=500,
                  anchor="w").pack(fill="x", pady=(4, 0))
@@ -867,19 +867,19 @@ class SettingsTab:
                                      font=app.f_tiny, anchor="w", justify="left", wraplength=480)
         self.live_summary.pack(fill="x")
 
-        # --- 卡片 1：版本与内嵌更新（不再弹窗！）---
+        # --- 卡片 1：版本与内嵌更新（右侧按钮先 pack）---
         sec_upd = _section_card(body, p, "版本与自动更新")
         upd_top = tk.Frame(sec_upd, bg=p["card"])
         upd_top.pack(fill="x")
-        self.auto_update = tk.BooleanVar(master=self.frame, value=auto_check_update_enabled(app.cfg))
-        tk.Checkbutton(
-            upd_top, text="启动自动检查新版本（当前 v%s）" % __version__, variable=self.auto_update,
-            bg=p["card"], fg=p["fg"], activebackground=p["card"], activeforeground=p["fg"],
-            selectcolor=p["card2"], font=app.f_ui_s, highlightthickness=0, anchor="w",
-        ).pack(side="left")
         self.check_upd_btn = button(upd_top, "检查更新", self.run_update_check, bg=p["card2"], fg=p["accent"],
                                     hover_bg=p["hover"], font=app.f_ui_s, padx=10, pady=2)
         self.check_upd_btn.pack(side="right")
+        self.auto_update = tk.BooleanVar(master=self.frame, value=auto_check_update_enabled(app.cfg))
+        tk.Checkbutton(
+            upd_top, text="启动自动检查新版本（v%s）" % __version__, variable=self.auto_update,
+            bg=p["card"], fg=p["fg"], activebackground=p["card"], activeforeground=p["fg"],
+            selectcolor=p["card2"], font=app.f_ui_s, highlightthickness=0, anchor="w",
+        ).pack(side="left", fill="x", expand=True)
 
         self.upd_status_lbl = tk.Label(sec_upd, text="", bg=p["card"], fg=p["muted"],
                                        font=app.f_tiny, anchor="w")
@@ -922,16 +922,16 @@ class SettingsTab:
 
         # --- 卡片 2：外观与常规交互 ---
         sec_ui = _section_card(body, p, "外观与常规交互")
-        theme_row = tk.Frame(sec_ui, bg=p["card"])
-        theme_row.pack(fill="x", pady=(0, 5))
-        tk.Label(theme_row, text="界面配色：", bg=p["card"], fg=p["muted"], font=app.f_ui_s).pack(side="left")
+        theme_grid = tk.Frame(sec_ui, bg=p["card"])
+        theme_grid.pack(fill="x", pady=(0, 6))
         self.selected_theme = tk.StringVar(master=self.frame, value=theme_name(app.cfg))
-        for tid in ("midnight", "snow", "violet", "carbon"):
+        for idx, tid in enumerate(("midnight", "snow", "violet", "carbon")):
+            theme_grid.columnconfigure(idx % 2, weight=1)
             tk.Radiobutton(
-                theme_row, text=THEMES[tid]["name"], variable=self.selected_theme, value=tid,
+                theme_grid, text=THEMES[tid]["name"], variable=self.selected_theme, value=tid,
                 bg=p["card"], fg=p["fg"], activebackground=p["card"], activeforeground=p["fg"],
-                selectcolor=p["card2"], font=app.f_ui_s, highlightthickness=0,
-            ).pack(side="left", padx=(4, 6))
+                selectcolor=p["card2"], font=app.f_ui_s, highlightthickness=0, anchor="w",
+            ).grid(row=idx // 2, column=idx % 2, sticky="w", padx=(0, 8), pady=1)
 
         self.clipboard_hint = tk.BooleanVar(master=self.frame, value=app.cfg.get("clipboard_hint", True))
         self.global_hotkey = tk.BooleanVar(master=self.frame, value=global_hotkey_enabled(app.cfg))
@@ -1021,13 +1021,13 @@ class SettingsTab:
         button(key_row, "清缓存", self._clear_cache, bg=p["card2"], fg=p["muted"],
                hover_bg=p["hover"], font=app.f_ui_s, padx=8, pady=3).pack(side="left", padx=(6, 0))
 
-        # 底部操作栏（提示文字放中间，零额外空白框）
+        # 底部操作栏（左右按钮先 pack，中间提示文字自适应填充）
         button(buttons, "恢复默认", self.reset_defaults, bg=p["card2"], fg=p["muted"],
                hover_bg=p["hover"], font=app.f_ui_s, padx=12, pady=4).pack(side="left")
-        self.notice = tk.Label(buttons, text="", bg=p["bg"], fg=p["muted"], font=app.f_tiny, anchor="w")
-        self.notice.pack(side="left", fill="x", expand=True, padx=(8, 8))
         button(buttons, "保存", self.save, bg=p["accent"], fg=p["accent_fg"],
                hover_bg=p["accent_hover"], font=app.f_ui_b, padx=20, pady=4).pack(side="right")
+        self.notice = tk.Label(buttons, text="", bg=p["bg"], fg=p["muted"], font=app.f_tiny, anchor="w")
+        self.notice.pack(side="left", fill="x", expand=True, padx=(8, 8))
 
         # 底部适度留白防末行贴边
         tk.Frame(body, bg=p["bg"], height=8).pack(fill="x")

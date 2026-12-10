@@ -81,12 +81,12 @@ class App(Dialogs):
             self.cfg.get("geometry"),
             (root.winfo_screenwidth(), root.winfo_screenheight()),
             screen_bounds(root),
-            default_size=(580, 520),
-            min_size=(540, 480),
+            default_size=(620, 540),
+            min_size=(580, 500),
         )
         self._expanded_width = int(geo.split("x", 1)[0])
         root.geometry(geo)
-        root.minsize(540, ORB_SIZE)
+        root.minsize(580, ORB_SIZE)
         set_icon(root)
 
         make_font = font_factory(root)
@@ -200,13 +200,12 @@ class App(Dialogs):
         foot = tk.Frame(body, bg=p["bg"])
         foot.pack(side="bottom", fill="x", pady=(6, 0))
         self.foot = foot
-        self.status = tk.Label(foot, text="就绪", bg=p["bg"], fg=p["dim"],
-                               font=self.f_ui_s, anchor="w")
-        self.status.pack(side="left", fill="x", expand=True)
-
         actions = tk.Frame(foot, bg=p["bg"])
         actions.pack(side="right", padx=(6, 0))
         self.actions_frame = actions
+        self.status = tk.Label(foot, text="就绪", bg=p["bg"], fg=p["dim"],
+                               font=self.f_ui_s, anchor="w")
+        self.status.pack(side="left", fill="x", expand=True)
         self._foot_links = []
         for text, cmd in (
             ("复制", self.copy_result),

@@ -292,10 +292,14 @@ class OrbitGauge(tk.Canvas):
                 self.create_arc(pad, pad, s - pad, s - pad,
                                 start=45 + i * step, extent=step + 1.2,
                                 style="arc", outline=col, width=w)
-            self.create_text(s / 2, s / 2 - 4, text="%d" % int(self._score),
-                             fill=fg, font=("Consolas", 13, "bold"))
-            self.create_text(s / 2, s / 2 + 11, text="风险分",
-                             fill=dim, font=("Microsoft YaHei UI", 7))
+            if s >= 60:
+                self.create_text(s / 2, s / 2 - 5, text="%d" % int(self._score),
+                                 fill=fg, font=("Consolas", 13, "bold"))
+                self.create_text(s / 2, s / 2 + 11, text="风险分",
+                                 fill=dim, font=("Microsoft YaHei UI", 7))
+            else:
+                self.create_text(s / 2, s / 2, text="%d" % int(self._score),
+                                 fill=fg, font=("Consolas", 12, "bold"))
         else:
             self.create_text(s / 2, s / 2, text="—", fill=dim, font=("Consolas", 12, "bold"))
 
