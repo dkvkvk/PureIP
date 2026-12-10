@@ -55,6 +55,7 @@ MENU_QUIT = 1005
 MENU_WEB_GUARD = 1006
 MENU_WEB_TOGGLE = 1007
 MENU_WEB_TRUST = 1008
+MENU_UPDATE = 1009
 
 MENU_ACTIONS = {
     MENU_SHOW: "show",
@@ -65,6 +66,7 @@ MENU_ACTIONS = {
     MENU_WEB_GUARD: "web_guard",
     MENU_WEB_TOGGLE: "web_toggle",
     MENU_WEB_TRUST: "web_trust",
+    MENU_UPDATE: "check_update",
 }
 
 
@@ -360,6 +362,7 @@ class SystemTray:
             api.append_menu(menu, MF_STRING, MENU_WEB_TOGGLE, "网页护盾：%s" % ("暂停" if enabled else "开启"))
             if can_trust:
                 api.append_menu(menu, MF_STRING, MENU_WEB_TRUST, "信任上次预警域名")
+            api.append_menu(menu, MF_STRING, MENU_UPDATE, "检查更新")
             api.append_menu(menu, MF_SEPARATOR, 0, None)
             api.append_menu(menu, MF_STRING, MENU_QUIT, "退出")
             pt = _Point()

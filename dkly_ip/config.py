@@ -144,6 +144,15 @@ def onboarding_done(cfg) -> bool:
     return bool(cfg.get("onboarding_done", False))
 
 
+def auto_check_update_enabled(cfg) -> bool:
+    return bool(cfg.get("auto_check_update", True))
+
+
+def ignored_update_version(cfg) -> str:
+    value = cfg.get("ignored_update_version")
+    return str(value).strip() if isinstance(value, str) else ""
+
+
 def load_history():
     return [item for item in _read_json(history_path(), [])
             if isinstance(item, dict) and isinstance(item.get("query"), str) and item["query"]]

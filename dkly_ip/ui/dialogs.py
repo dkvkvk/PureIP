@@ -1,5 +1,8 @@
+import os
+import sys
 import threading
 import tkinter as tk
+import webbrowser
 from datetime import datetime
 from tkinter import filedialog
 
@@ -7,8 +10,9 @@ from .. import __version__
 from ..api import ApiError, clear_cache, lookup_ip
 from ..autostart import SUPPORTED as AUTOSTART_SUPPORTED, is_autostart_enabled, set_autostart
 from ..config import (KEY_DECRYPT_FAILED, add_history, alert_on_risk_enabled,
-                      auto_check_self_enabled, auto_shrink_orb_enabled, close_to_tray_enabled,
-                      filter_history, global_hotkey_enabled, monitor_interval_seconds, web_guard_enabled)
+                      auto_check_self_enabled, auto_check_update_enabled, auto_shrink_orb_enabled,
+                      close_to_tray_enabled, filter_history, global_hotkey_enabled,
+                      monitor_interval_seconds, theme_name, web_guard_enabled)
 from ..env_check import PROBE_SERVICES, check_environment, compute_risk_score, run_full_diagnostics
 from ..export import BLOCKLIST_FORMATS, export_blocklist, scan_rows_to_csv
 from ..formatting import clip
@@ -16,6 +20,7 @@ from ..reputation import SIGNALS, SOURCES, build_reputation
 from ..scanner import (SCAN_LIMIT, extract_ips_with_counts, filter_scan_entries,
                        is_local_ip, scan_ips_batch)
 from ..status import STATUS_CLEAN, STATUS_RISK, STATUS_WARN
+from ..updater import (RELEASES_PAGE, UpdateError, check_for_update, download_release_asset)
 from ..validate import parse_bulk_input
 from ..web_guard import whitelist_domains
 from ..win_browser_monitor import SUPPORTED as BROWSER_SUPPORTED
@@ -23,6 +28,7 @@ from ..win_hotkey import SUPPORTED as HOTKEY_SUPPORTED
 from ..win_tray import SUPPORTED as TRAY_SUPPORTED
 from .geometry import screen_bounds
 from .onboarding import open_onboarding_dialog
+from .theme import THEMES
 from .widgets import button, run_background, set_icon
 
 
@@ -999,8 +1005,183 @@ class Dialogs:
         count.pack(side="left")
         refresh()
 
+    def open_update_dialog(self, initial_info=None):
+        """检查 GitHub Releases 更新、查看更新说明并一键下载新版 EXE。"""
+        left, top, right, bottom = screen_bounds(self.root)
+        size = (min(520, right - left - 16), min(420, bottom - top - 24))
+        win = self._make_dialog("检查更新", size, (24, 24))
+        if win is None:
+            return
+        p = self.palette
+
+        foot = tk.Frame(win, bg=p["bg"])
+        foot.pack(side="bottom", fill="x", padx=16, pady=(8, 14))
+
+        head = tk.Frame(win, bg=p["bg"])
+        head.pack(fill="x", padx=16, pady=(14, 4))
+        tk.Label(head, text="PureIP · 版本更新", bg=p["bg"], fg=p["accent"],
+                 font=self.f_big, anchor="w").pack(side="left")
+        ver_badge = tk.Label(head, text="当前 v%s" % __version__, bg=p["card2"], fg=p["muted"],
+                             font=self.f_tiny, padx=8, pady=2)
+        ver_badge.pack(side="right")
+
+        summary_lbl = tk.Label(win, text="正在连接 GitHub Releases 检查更新…",
+                               bg=p["bg"], fg=p["muted"], font=self.f_ui_b, anchor="w")
+        summary_lbl.pack(fill="x", padx=16, pady=(2, 6))
+
+        prog_bg = tk.Frame(win, bg=p["card2"], height=4)
+        prog_bg.pack(fill="x", padx=16, pady=(0, 6))
+        prog_bg.pack_propagate(False)
+        prog_fill = tk.Frame(prog_bg, bg=p["accent"], height=4)
+
+        card = self._dialog_card(win)
+        notes = tk.Text(card, bg=p["card"], fg=p["fg"], font=self.f_ui_s, relief="flat", bd=0,
+                        highlightthickness=0, wrap="char", padx=12, pady=10, width=1, height=1)
+        scroll = tk.Scrollbar(card, command=notes.yview, bg=p["card2"], troughcolor=p["card"], width=10)
+        scroll.pack(side="right", fill="y")
+        notes.pack(side="left", fill="both", expand=True)
+        notes.configure(yscrollcommand=scroll.set, state="disabled")
+
+        state = {"info": initial_info}
+
+        def set_notes(text):
+            notes.configure(state="normal")
+            notes.delete("1.0", "end")
+            notes.insert("1.0", text)
+            notes.configure(state="disabled")
+
+        def render_info(info):
+            state["info"] = info
+            if info["has_update"]:
+                self._latest_update = info
+                self._show_update_badge(info)
+                ver_badge.configure(text="v%s → v%s" % (info["current"], info["latest"]),
+                                    fg=p["green_fg"])
+                summary_lbl.configure(text="发现新版本 PureIP v%s" % info["latest"], fg=p["green_fg"])
+                body = info["notes"] or "该版本未填写发布说明，可点击下方按钮下载或打开发布页查看。"
+                set_notes(body)
+                dl_btn.configure(state="normal")
+                ignore_btn.configure(state="normal")
+            else:
+                self._show_update_badge(None)
+                ver_badge.configure(text="当前 v%s" % info["current"], fg=p["muted"])
+                summary_lbl.configure(text="当前已是最新版本（v%s）" % info["current"], fg=p["accent"])
+                set_notes("最新正式版：v%s\n\n%s" % (
+                    info["latest"], info["notes"] or "暂无更多更新说明。"))
+                dl_btn.configure(state="disabled")
+                ignore_btn.configure(state="disabled")
+
+        def run_check():
+            recheck_btn.configure(state="disabled")
+            dl_btn.configure(state="disabled")
+            ignore_btn.configure(state="disabled")
+            summary_lbl.configure(text="正在检查最新版本…", fg=p["accent"])
+
+            def done(info, error):
+                recheck_btn.configure(state="normal")
+                if error is not None:
+                    msg = str(error) if isinstance(error, UpdateError) else "检查更新失败：%s" % error
+                    summary_lbl.configure(text=msg, fg=p["red"])
+                    set_notes("请确认网络连接正常，或点击「打开发布页」在浏览器查看最新版本。")
+                    return
+                render_info(info)
+
+            run_background(self.root, win, check_for_update, done)
+
+        def download_update():
+            info = state.get("info")
+            if not info or not info.get("download_url"):
+                return
+            default_dir = os.path.dirname(sys.executable) if getattr(sys, "frozen", False) else ""
+            path = filedialog.asksaveasfilename(
+                parent=win,
+                title="保存新版 PureIP",
+                initialdir=default_dir or None,
+                initialfile="PureIP-v%s.exe" % info["latest"],
+                defaultextension=".exe",
+                filetypes=[("可执行文件", "*.exe"), ("所有文件", "*.*")],
+            )
+            if not path:
+                return
+            dl_btn.configure(state="disabled", text="下载中…")
+            recheck_btn.configure(state="disabled")
+            summary_lbl.configure(text="正在下载 v%s…" % info["latest"], fg=p["accent"])
+
+            def on_prog(downloaded, total):
+                if not win.winfo_exists():
+                    return
+                def ui():
+                    if not win.winfo_exists():
+                        return
+                    if total > 0:
+                        ratio = min(1.0, downloaded / float(total))
+                        prog_fill.place(x=0, y=0, relwidth=ratio, relheight=1.0)
+                        summary_lbl.configure(
+                            text="正在下载 v%s… %.1f / %.1f MB" % (
+                                info["latest"], downloaded / 1048576.0, total / 1048576.0),
+                            fg=p["accent"],
+                        )
+                    else:
+                        summary_lbl.configure(
+                            text="正在下载 v%s… %.1f MB" % (info["latest"], downloaded / 1048576.0),
+                            fg=p["accent"],
+                        )
+                self.root.after(0, ui)
+
+            def done(saved_path, error):
+                prog_fill.place_forget()
+                recheck_btn.configure(state="normal")
+                dl_btn.configure(state="normal", text="下载新版 EXE")
+                if error is not None:
+                    summary_lbl.configure(text=str(error), fg=p["red"])
+                    return
+                summary_lbl.configure(text="已下载至：%s" % clip(saved_path, 48), fg=p["green_fg"])
+                self.set_status("新版 PureIP 已下载完成", p["green_fg"])
+                if sys.platform == "win32":
+                    try:
+                        os.startfile(os.path.dirname(os.path.abspath(saved_path)))
+                    except OSError:
+                        pass
+
+            run_background(
+                self.root, win,
+                lambda: download_release_asset(info["download_url"], path, progress_cb=on_prog),
+                done,
+            )
+
+        def open_release_page():
+            info = state.get("info") or {}
+            webbrowser.open(info.get("html_url") or RELEASES_PAGE)
+
+        def ignore_this_version():
+            info = state.get("info")
+            if info and info.get("latest"):
+                self._save_config(dict(self.cfg, ignored_update_version=info["latest"]))
+                self._show_update_badge(None)
+                self.set_status("已忽略 v%s 更新提示" % info["latest"], p["muted"])
+            win.destroy()
+
+        recheck_btn = button(foot, "重新检查", run_check, bg=p["card2"], fg=p["fg"],
+                             font=self.f_ui_s, padx=10, pady=4)
+        recheck_btn.pack(side="left")
+        button(foot, "打开发布页", open_release_page, bg=p["card2"], fg=p["muted"],
+               font=self.f_ui_s, padx=10, pady=4).pack(side="left", padx=(6, 0))
+        ignore_btn = button(foot, "忽略此版", ignore_this_version, bg=p["card2"], fg=p["muted"],
+                            font=self.f_ui_s, padx=8, pady=4)
+        ignore_btn.pack(side="left", padx=(6, 0))
+        dl_btn = button(foot, "下载新版 EXE", download_update, bg=p["accent"], fg=p["accent_fg"],
+                        font=self.f_ui_b, padx=12, pady=4)
+        dl_btn.pack(side="right")
+
+        if initial_info is not None:
+            render_info(initial_info)
+        else:
+            run_check()
+
     def open_settings(self):
-        win = self._make_dialog("设置", None, (40, 40))
+        left, top, right, bottom = screen_bounds(self.root)
+        size = (min(540, right - left - 16), min(560, bottom - top - 24))
+        win = self._make_dialog("设置", size, (36, 20))
         if win is None:
             return
         p = self.palette
@@ -1009,74 +1190,215 @@ class Dialogs:
         buttons = tk.Frame(win, bg=p["bg"])
         buttons.pack(side="bottom", fill="x", padx=16, pady=(6, 14))
 
-        tk.Label(win, text="dklyIPdatabase API Key", bg=p["bg"], fg=p["fg"], font=self.f_ui_b,
-                 anchor="w").pack(fill="x", padx=16, pady=(12, 2))
-        tk.Label(win, text="免 Key 支持多源评分、官方 Tor 库和 100 IP 极速批量扫描。\n"
-                           "免费 dklyIPdatabase Key 可补充威胁与滥用细分标签。",
-                 bg=p["bg"], fg=p["dim"], font=self.f_tiny, justify="left", wraplength=420,
-                 anchor="w").pack(fill="x", padx=16)
+        notice = tk.Label(win, bg=p["bg"], fg=p["muted"], font=self.f_ui_s, anchor="w")
+        notice.pack(side="bottom", fill="x", padx=16, pady=(2, 0))
 
-        entry = tk.Entry(win, bg=p["card2"], fg=p["fg"], insertbackground=p["accent"], relief="flat",
-                         font=self.f_mono, width=46, highlightthickness=1,
+        # 顶部实时状态总览：让用户一眼确认各功能当前是否真正生效
+        status_card = tk.Frame(win, bg=p["card"], highlightthickness=1, highlightbackground=p["line"])
+        status_card.pack(fill="x", padx=16, pady=(12, 8))
+        status_inner = tk.Frame(status_card, bg=p["card"])
+        status_inner.pack(fill="x", padx=12, pady=8)
+        tk.Label(status_inner, text="PureIP 设置 · 当前生效状态", bg=p["card"], fg=p["accent"],
+                 font=self.f_ui_b, anchor="w").pack(fill="x")
+        live_summary = tk.Label(status_inner, text="", bg=p["card"], fg=p["muted"],
+                                font=self.f_tiny, anchor="w", justify="left", wraplength=size[0] - 60)
+        live_summary.pack(fill="x", pady=(3, 0))
+
+        def refresh_live_summary():
+            mode_txt = "带 Key 模式" if (self.cfg.get("api_key") or "").strip() else "免 Key 极速模式"
+            hk_txt = "快捷键已启用" if (HOTKEY_SUPPORTED and global_hotkey_enabled(self.cfg)) else "快捷键已关闭"
+            guard_txt = ("护盾运行中" if self._web_monitor.active else "护盾已开启") if (
+                BROWSER_SUPPORTED and web_guard_enabled(self.cfg)) else "护盾已暂停"
+            auto_txt = "开机自启：开" if (AUTOSTART_SUPPORTED and is_autostart_enabled()) else "开机自启：关"
+            wl_cnt = len(whitelist_domains(self.cfg.get("web_guard_whitelist", ())))
+            live_summary.configure(
+                text="%s  ·  %s  ·  %s（白名单 %d） ·  %s  ·  v%s" % (
+                    mode_txt, hk_txt, guard_txt, wl_cnt, auto_txt, __version__
+                )
+            )
+
+        refresh_live_summary()
+
+        # 可滚动主体区域，确保任何高分屏缩放都不会挤爆窗口
+        scroll_area = tk.Frame(win, bg=p["bg"])
+        scroll_area.pack(fill="both", expand=True, padx=16)
+        canvas = tk.Canvas(scroll_area, bg=p["bg"], highlightthickness=0)
+        scrollbar = tk.Scrollbar(scroll_area, orient="vertical", command=canvas.yview, width=10)
+        scrollbar.pack(side="right", fill="y")
+        canvas.pack(side="left", fill="both", expand=True)
+        canvas.configure(yscrollcommand=scrollbar.set)
+        body = tk.Frame(canvas, bg=p["bg"])
+        body_win = canvas.create_window(0, 0, window=body, anchor="nw")
+        body.bind("<Configure>", lambda _: canvas.configure(scrollregion=canvas.bbox("all")))
+        canvas.bind("<Configure>", lambda e: canvas.itemconfigure(body_win, width=e.width))
+        win.bind("<MouseWheel>", lambda e: canvas.yview_scroll(-e.delta // 120, "units"))
+        win.bind("<Button-4>", lambda _: canvas.yview_scroll(-1, "units"))
+        win.bind("<Button-5>", lambda _: canvas.yview_scroll(1, "units"))
+
+        def make_section(title):
+            box = tk.Frame(body, bg=p["card"], highlightthickness=1, highlightbackground=p["line"])
+            box.pack(fill="x", pady=(0, 8))
+            inner = tk.Frame(box, bg=p["card"])
+            inner.pack(fill="x", padx=12, pady=8)
+            tk.Label(inner, text=title, bg=p["card"], fg=p["fg"],
+                     font=self.f_ui_b, anchor="w").pack(fill="x", pady=(0, 4))
+            return inner
+
+        # --- 分组 1：数据源（可选 API Key）与缓存 ---
+        sec_api = make_section("数据源（免 Key 即可用）与本地缓存")
+        tk.Label(
+            sec_api,
+            text="免 Key 已支持多源评分、官方 Tor 库和 100 IP 极速扫描；填入免费 dklyIPdatabase Key 可补充威胁/滥用细分标签。",
+            bg=p["card"], fg=p["dim"], font=self.f_tiny, justify="left",
+            wraplength=size[0] - 68, anchor="w",
+        ).pack(fill="x")
+
+        key_row = tk.Frame(sec_api, bg=p["card"])
+        key_row.pack(fill="x", pady=(6, 2))
+        entry = tk.Entry(key_row, bg=p["card2"], fg=p["fg"], insertbackground=p["accent"], relief="flat",
+                         font=self.f_mono, width=1, highlightthickness=1,
                          highlightbackground=p["line"])
-        entry.pack(fill="x", padx=16, pady=(8, 8), ipady=4)
+        entry.pack(side="left", fill="x", expand=True, ipady=4)
         entry.insert(0, self.cfg.get("api_key") or "")
         entry.focus_set()
 
-        # 双列紧凑复选框网格，大幅降低窗口高度以适配高分屏
-        chk_grid = tk.Frame(win, bg=p["bg"])
-        chk_grid.pack(fill="x", padx=16, pady=(0, 4))
-        chk_grid.columnconfigure(0, weight=1)
-        chk_grid.columnconfigure(1, weight=1)
+        def test_key():
+            key = entry.get().strip()
+            if not key:
+                notice.configure(text="请先输入 API key（不填也可直接使用免 Key 模式）", fg=p["warn_fg"])
+                return
+            test.configure(state="disabled")
+            notice.configure(text="正在测试 API Key…", fg=p["accent"])
+
+            def done(_result, error):
+                test.configure(state="normal")
+                if entry.get().strip() != key:
+                    notice.configure(text="API key 已更改，请重新测试", fg=p["muted"])
+                elif error is None:
+                    notice.configure(text="API Key 有效，点击「保存」即可启用", fg=p["green_fg"])
+                else:
+                    code = error.code if isinstance(error, ApiError) else "UNKNOWN"
+                    notice.configure(text="测试失败 · %s" % code, fg=p["red"])
+
+            run_background(self.root, win, lambda: lookup_ip("8.8.8.8", key), done)
+
+        def do_clear_cache():
+            clear_cache()
+            notice.configure(text="已清空 10 分钟查询缓存，下次查询将实时拉取最新数据", fg=p["green_fg"])
+
+        test = button(key_row, "测试", test_key, bg=p["card2"], fg=p["fg"],
+                      font=self.f_ui_s, padx=10, pady=3)
+        test.pack(side="left", padx=(6, 0))
+        button(key_row, "清缓存", do_clear_cache, bg=p["card2"], fg=p["muted"],
+               font=self.f_ui_s, padx=8, pady=3).pack(side="left", padx=(6, 0))
+
+        # --- 分组 2：外观与常规 ---
+        sec_ui = make_section("外观与常规交互")
+        theme_row = tk.Frame(sec_ui, bg=p["card"])
+        theme_row.pack(fill="x", pady=(0, 4))
+        tk.Label(theme_row, text="界面配色：", bg=p["card"], fg=p["muted"], font=self.f_ui_s).pack(side="left")
+        selected_theme = tk.StringVar(master=win, value=theme_name(self.cfg))
+        for tid in ("midnight", "snow", "violet"):
+            tk.Radiobutton(
+                theme_row, text=THEMES[tid]["name"], variable=selected_theme, value=tid,
+                bg=p["card"], fg=p["fg"], activebackground=p["card"], activeforeground=p["fg"],
+                selectcolor=p["card2"], font=self.f_ui_s, highlightthickness=0,
+            ).pack(side="left", padx=(4, 4))
 
         clipboard_hint = tk.BooleanVar(master=win, value=self.cfg.get("clipboard_hint", True))
         global_hotkey = tk.BooleanVar(master=win, value=global_hotkey_enabled(self.cfg))
-        auto_check_self = tk.BooleanVar(master=win, value=auto_check_self_enabled(self.cfg))
         auto_shrink_orb = tk.BooleanVar(master=win, value=auto_shrink_orb_enabled(self.cfg))
-        alert_on_risk = tk.BooleanVar(master=win, value=alert_on_risk_enabled(self.cfg))
         close_to_tray = tk.BooleanVar(master=win, value=close_to_tray_enabled(self.cfg))
         autostart_initial = is_autostart_enabled()
         autostart_var = tk.BooleanVar(master=win, value=autostart_initial)
-        web_guard = tk.BooleanVar(master=win, value=web_guard_enabled(self.cfg))
 
-        options = (
+        grid_ui = tk.Frame(sec_ui, bg=p["card"])
+        grid_ui.pack(fill="x")
+        grid_ui.columnconfigure(0, weight=1)
+        grid_ui.columnconfigure(1, weight=1)
+        for idx, (text, var, enabled) in enumerate((
             ("读取剪贴板提示", clipboard_hint, True),
             ("全局快捷键 (Ctrl+Alt+I)", global_hotkey, HOTKEY_SUPPORTED),
-            ("启动自动检测本机 IP", auto_check_self, True),
             ("失焦自动缩成悬浮球", auto_shrink_orb, True),
-            ("出口变红时发送提醒", alert_on_risk, True),
             ("关闭按钮(✕)藏到托盘", close_to_tray, TRAY_SUPPORTED),
             ("开机自动启动 PureIP", autostart_var, AUTOSTART_SUPPORTED),
-            ("全浏览器网页安全护盾", web_guard, BROWSER_SUPPORTED),
-        )
-        for idx, (text, var, enabled) in enumerate(options):
+        )):
             tk.Checkbutton(
-                chk_grid, text=text, variable=var, bg=p["bg"], fg=p["fg"],
-                activebackground=p["bg"], activeforeground=p["fg"], selectcolor=p["card2"],
+                grid_ui, text=text, variable=var, bg=p["card"], fg=p["fg"],
+                activebackground=p["card"], activeforeground=p["fg"], selectcolor=p["card2"],
                 state="normal" if enabled else "disabled",
                 font=self.f_ui_s, highlightthickness=0, anchor="w",
-            ).grid(row=idx // 2, column=idx % 2, sticky="w", padx=(0, 10), pady=1)
+            ).grid(row=idx // 2, column=idx % 2, sticky="w", padx=(0, 8), pady=1)
 
-        interval_row = tk.Frame(win, bg=p["bg"])
-        interval_row.pack(fill="x", padx=16, pady=(6, 2))
-        tk.Label(interval_row, text="定时巡检：", bg=p["bg"], fg=p["muted"], font=self.f_ui_s).pack(side="left")
+        # --- 分组 3：出口监控与网页安全护盾 ---
+        sec_guard = make_section("出口监控与全浏览器网页护盾")
+        auto_check_self = tk.BooleanVar(master=win, value=auto_check_self_enabled(self.cfg))
+        alert_on_risk = tk.BooleanVar(master=win, value=alert_on_risk_enabled(self.cfg))
+        web_guard = tk.BooleanVar(master=win, value=web_guard_enabled(self.cfg))
+
+        grid_guard = tk.Frame(sec_guard, bg=p["card"])
+        grid_guard.pack(fill="x")
+        grid_guard.columnconfigure(0, weight=1)
+        grid_guard.columnconfigure(1, weight=1)
+        for idx, (text, var, enabled) in enumerate((
+            ("启动自动检测本机 IP", auto_check_self, True),
+            ("出口变红时发送提醒", alert_on_risk, True),
+            ("全浏览器网页安全护盾", web_guard, BROWSER_SUPPORTED),
+        )):
+            tk.Checkbutton(
+                grid_guard, text=text, variable=var, bg=p["card"], fg=p["fg"],
+                activebackground=p["card"], activeforeground=p["fg"], selectcolor=p["card2"],
+                state="normal" if enabled else "disabled",
+                font=self.f_ui_s, highlightthickness=0, anchor="w",
+            ).grid(row=idx // 2, column=idx % 2, sticky="w", padx=(0, 8), pady=1)
+
+        interval_row = tk.Frame(sec_guard, bg=p["card"])
+        interval_row.pack(fill="x", pady=(6, 0))
+        tk.Label(interval_row, text="定时巡检：", bg=p["card"], fg=p["muted"], font=self.f_ui_s).pack(side="left")
         monitor_interval = tk.IntVar(master=win, value=monitor_interval_seconds(self.cfg))
         for label, secs in (("关闭", 0), ("1 分钟", 60), ("5 分钟", 300), ("15 分钟", 900)):
             tk.Radiobutton(
                 interval_row, text=label, variable=monitor_interval, value=secs,
-                bg=p["bg"], fg=p["fg"], activebackground=p["bg"], activeforeground=p["fg"],
+                bg=p["card"], fg=p["fg"], activebackground=p["card"], activeforeground=p["fg"],
                 selectcolor=p["card2"], font=self.f_ui_s, highlightthickness=0,
-            ).pack(side="left", padx=(4, 2))
+            ).pack(side="left", padx=(3, 1))
+        button(interval_row, "护盾白名单", self.open_web_guard, bg=p["card2"], fg=p["accent"],
+               font=self.f_tiny, padx=8, pady=2).pack(side="right")
 
-        notice = tk.Label(win, bg=p["bg"], font=self.f_ui_s, anchor="w")
-        notice.pack(fill="x", padx=16, pady=(2, 2))
+        # --- 分组 4：版本与自动更新 ---
+        sec_upd = make_section("版本与自动更新")
+        auto_update = tk.BooleanVar(master=win, value=auto_check_update_enabled(self.cfg))
+        upd_row = tk.Frame(sec_upd, bg=p["card"])
+        upd_row.pack(fill="x")
+        tk.Checkbutton(
+            upd_row, text="启动时自动检查新版本（发现新版时提醒）", variable=auto_update,
+            bg=p["card"], fg=p["fg"], activebackground=p["card"], activeforeground=p["fg"],
+            selectcolor=p["card2"], font=self.f_ui_s, highlightthickness=0, anchor="w",
+        ).pack(side="left")
+        button(upd_row, "立即检查更新", lambda: self.open_update_dialog(self._latest_update),
+               bg=p["card2"], fg=p["accent"], font=self.f_ui_s, padx=10, pady=2).pack(side="right")
+
+        def reset_defaults():
+            selected_theme.set("midnight")
+            clipboard_hint.set(True)
+            global_hotkey.set(True)
+            auto_shrink_orb.set(True)
+            close_to_tray.set(False)
+            auto_check_self.set(True)
+            alert_on_risk.set(True)
+            web_guard.set(True)
+            monitor_interval.set(0)
+            auto_update.set(True)
+            notice.configure(text="已恢复推荐默认选项（保留 API Key），点击「保存」生效", fg=p["accent"])
 
         def save():
             new_key = entry.get().strip()
             old_key = self.cfg.get("api_key") or ""
+            new_theme = selected_theme.get()
             cfg = dict(
                 self.cfg,
                 api_key=new_key,
+                theme=new_theme,
                 clipboard_hint=clipboard_hint.get(),
                 global_hotkey=global_hotkey.get(),
                 auto_check_self=auto_check_self.get(),
@@ -1085,45 +1407,37 @@ class Dialogs:
                 close_to_tray=close_to_tray.get(),
                 monitor_interval=monitor_interval.get(),
                 web_guard_enabled=web_guard.get(),
+                auto_check_update=auto_update.get(),
             )
             cfg.pop(KEY_DECRYPT_FAILED, None)
+            autostart_note = ""
             if AUTOSTART_SUPPORTED and autostart_var.get() != autostart_initial:
-                set_autostart(autostart_var.get())
+                ok = set_autostart(autostart_var.get())
+                autostart_note = " · 自启" + ("已开" if autostart_var.get() else "已关") if ok else " · 自启设置失败"
             if self._save_config(cfg):
                 if new_key != old_key:
                     clear_cache()
                 if not cfg["clipboard_hint"]:
                     self._clear_clipboard_hint()
+                self.set_theme(new_theme)
                 self._update_mode_hint()
                 win.destroy()
                 self._update_global_hotkey()
                 self._update_web_guard()
                 self._schedule_monitor()
+                # 给出明确的设置生效确认，不覆盖快捷键冲突提示
+                if "已被占用" not in self.status.cget("text"):
+                    confirm = ["设置已保存"]
+                    if cfg["monitor_interval"]:
+                        confirm.append("巡检 %d 分钟" % (cfg["monitor_interval"] // 60))
+                    if BROWSER_SUPPORTED:
+                        confirm.append("护盾开" if cfg["web_guard_enabled"] else "护盾关")
+                    self.set_status(" · ".join(confirm) + autostart_note, self.palette["green_fg"])
             else:
                 notice.configure(text="配置保存失败", fg=p["red"])
 
-        def test_key():
-            key = entry.get().strip()
-            if not key:
-                notice.configure(text="请先输入 API key", fg=p["red"])
-                return
-            test.configure(state="disabled")
-            notice.configure(text="正在测试…", fg=p["accent"])
-
-            def done(_result, error):
-                test.configure(state="normal")
-                if entry.get().strip() != key:
-                    notice.configure(text="API key 已更改，请重新测试", fg=p["muted"])
-                elif error is None:
-                    notice.configure(text="key 有效", fg=p["green_fg"])
-                else:
-                    code = error.code if isinstance(error, ApiError) else "UNKNOWN"
-                    notice.configure(text="测试失败 · %s" % code, fg=p["red"])
-
-            run_background(self.root, win, lambda: lookup_ip("8.8.8.8", key), done)
-
-        test = button(buttons, "测试", test_key, bg=p["card2"], fg=p["fg"], font=self.f_ui)
-        test.pack(side="left")
+        button(buttons, "恢复默认", reset_defaults, bg=p["card2"], fg=p["muted"],
+               font=self.f_ui_s, padx=10).pack(side="left")
         button(buttons, "保存", save, bg=p["accent"], fg=p["accent_fg"], font=self.f_ui_b,
                padx=16).pack(side="right")
         button(buttons, "取消", win.destroy, bg=p["card2"], fg=p["muted"],

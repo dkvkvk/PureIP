@@ -8,9 +8,11 @@ from tkinter import messagebox
 
 from ..api import ApiError, HOST, lookup_dns
 from ..config import (KEY_DECRYPT_FAILED, add_history, alert_on_risk_enabled,
-                      auto_check_self_enabled, auto_shrink_orb_enabled, close_to_tray_enabled,
-                      global_hotkey_enabled, load_config, load_history, monitor_interval_seconds,
+                      auto_check_self_enabled, auto_check_update_enabled, auto_shrink_orb_enabled,
+                      close_to_tray_enabled, global_hotkey_enabled, ignored_update_version,
+                      load_config, load_history, monitor_interval_seconds,
                       onboarding_done, save_config, save_history, theme_name, web_guard_enabled)
+from ..updater import check_for_update
 from ..env_check import check_environment
 from ..formatting import clip, copy_text, dns_lines, format_tz_offset, summarize, web_guard_lines
 from ..reputation import build_reputation, lookup_assessment_ip, lookup_reputation
@@ -59,6 +61,8 @@ class App(Dialogs):
         self._web_recent = deque(maxlen=60)
         self._web_last_alert = None
         self._monitor_job = None
+        self._update_job = None
+        self._latest_update = None
         self._egress = None
         self._showing_self = False
         self._shape_key = None
@@ -177,6 +181,9 @@ class App(Dialogs):
         self.btn_pin = self._bar_button(bar, "📌" if self.topmost else "📍", self.toggle_topmost,
                                         "accent" if self.topmost else "dim")
         self.btn_theme = self._bar_button(bar, "◐", self.cycle_theme, "muted")
+        self.btn_update = tk.Label(bar, text="", bg=p["bg"], fg=p["accent"],
+                                   font=self.f_tiny, padx=6, cursor="hand2")
+        self.btn_update.bind("<Button-1>", lambda e: self.open_update_dialog(self._latest_update))
 
         # 主体容器
         body = tk.Frame(wrap, bg=p["bg"])
@@ -376,6 +383,15 @@ class App(Dialogs):
 
     # -------------------------------------------------- 配色切换
 
+    def set_theme(self, theme_id):
+        if theme_id == self.theme_id:
+            return
+        self.theme_id = theme_id
+        self.palette = get_theme(self.theme_id)
+        self._apply_theme()
+        if self.last_result is not None:
+            self._render(self.last_result)
+
     def cycle_theme(self):
         self.theme_id = next_theme(self.theme_id)
         self.palette = get_theme(self.theme_id)
@@ -398,6 +414,7 @@ class App(Dialogs):
         for label, color_key in self._bar_buttons:
             key = ("accent" if self.topmost else "dim") if label is self.btn_pin else color_key
             label.configure(bg=p["bg"], fg=p[key])
+        self.btn_update.configure(bg=p["bg"], fg=p["accent"])
         self.body.configure(bg=p["bg"])
         self.foot.configure(bg=p["bg"])
         self.status.configure(bg=p["bg"])
@@ -485,6 +502,7 @@ class App(Dialogs):
                              command=lambda: self._clipboard(self._egress["ip"]))
         menu.add_command(label="切换配色 (%s)" % p["name"], command=self.cycle_theme)
         menu.add_command(label="新手引导", command=lambda: (self.collapse(False), self.open_guide()))
+        menu.add_command(label="检查更新", command=lambda: (self.collapse(False), self.open_update_dialog(self._latest_update)))
         menu.add_command(label="网页护盾状态", command=lambda: (self.collapse(False), self.open_web_guard()))
         if BROWSER_SUPPORTED:
             action = "暂停" if web_guard_enabled(self.cfg) else "开启"
@@ -532,6 +550,9 @@ class App(Dialogs):
                 self.toggle_web_guard()
             elif action == "web_trust":
                 self.trust_web_guard_host()
+            elif action == "check_update":
+                self.activate()
+                self.open_update_dialog(self._latest_update)
             elif action == "quit":
                 self.quit()
                 return
@@ -660,6 +681,9 @@ class App(Dialogs):
     def quit(self):
         self._cancel_auto_shrink()
         self.stop_monitor()
+        if self._update_job is not None:
+            self.root.after_cancel(self._update_job)
+            self._update_job = None
         self.stop_global_hotkey()
         self._web_monitor.close()
         if self._web_poll is not None:
@@ -694,6 +718,34 @@ class App(Dialogs):
             self.check_self_ip()
         if initial and not args and not onboarding_done(self.cfg):
             self.root.after(450, self.open_guide)
+        if initial and auto_check_update_enabled(self.cfg):
+            self._update_job = self.root.after(4000, self._check_update_silently)
+
+    def _check_update_silently(self):
+        self._update_job = None
+
+        def done(info, error):
+            if error is not None or not info or not info.get("has_update"):
+                return
+            if info["latest"] == ignored_update_version(self.cfg):
+                return
+            self._latest_update = info
+            self._show_update_badge(info)
+            self._tray.notify(
+                "PureIP 发现新版本 v%s" % info["latest"],
+                "当前版本 v%s，点击标题栏更新提示或托盘「检查更新」获取新版。" % info["current"],
+                level=STATUS_CLEAN,
+            )
+
+        run_background(self.root, self.root, check_for_update, done)
+
+    def _show_update_badge(self, info):
+        if info and info.get("has_update"):
+            self.btn_update.configure(text="↑ v%s" % info["latest"])
+            if not self.btn_update.winfo_ismapped():
+                self.btn_update.pack(side="right", fill="y", padx=(0, 2))
+        else:
+            self.btn_update.pack_forget()
 
     def _run_next_launch_query(self):
         if not self.busy and self._launch_queries:
