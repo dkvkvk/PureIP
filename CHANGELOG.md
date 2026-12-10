@@ -1,5 +1,11 @@
 # 更新记录
 
+## 3.2.5
+
+- 修复「体检」页的 AI 服务可用性判定。ChatGPT 状态接口须返回正常状态的 JSON，登录页、异常响应和跨站跳转会显示警告。
+- Claude API 入口的正常 401／405 响应视为可达。明确的地区限制优先判定，真实 403 风控单独识别，避免错误计入 AI 风险分。
+- 新增 12 项离线回归测试，覆盖响应分类、五维评分、并发顺序和整体超时。
+
 ## 3.2.4
 
 - 优化「体检」页 AI 服务实测接口，消除 Cloudflare 针对非浏览器客户端触发的 403 误报：ChatGPT 改用官方公开状态接口（`ios.chat.openai.com/public-api/mobile/server_status/v1`），Claude 改用官方 API 入口（`api.anthropic.com/v1/messages`），仍准确识别地区限制（451 / `unsupported_country`）与真实 403 风控。
