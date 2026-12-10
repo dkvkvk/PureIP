@@ -1,5 +1,9 @@
 # 更新记录
 
+## 3.2.4
+
+- 优化「体检」页 AI 服务实测接口，消除 Cloudflare 针对非浏览器客户端触发的 403 误报：ChatGPT 改用官方公开状态接口（`ios.chat.openai.com/public-api/mobile/server_status/v1`），Claude 改用官方 API 入口（`api.anthropic.com/v1/messages`），仍准确识别地区限制（451 / `unsupported_country`）与真实 403 风控。
+
 ## 3.2.3
 
 - 修复「体检」标签页在出口 IP 存在 PTR 反向解析记录时，因键名错误导致详情行（当前出口 / PTR / 风险信号 / DNSBL / 泄漏检测）停留在 `—` 不刷新的问题。

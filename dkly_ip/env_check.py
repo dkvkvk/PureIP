@@ -26,8 +26,8 @@ from .status import STATUS_CLEAN, STATUS_RISK, STATUS_WARN, compute_risk_score
 
 
 PROBE_SERVICES = (
-    ("Claude", "https://claude.ai"),
-    ("ChatGPT", "https://chatgpt.com"),
+    ("Claude", "https://api.anthropic.com/v1/messages"),
+    ("ChatGPT", "https://ios.chat.openai.com/public-api/mobile/server_status/v1"),
     ("Gemini", "https://gemini.google.com"),
     ("Google", "https://www.google.com/generate_204"),
     ("GitHub", "https://github.com"),
@@ -378,6 +378,8 @@ def _probe_response(url, response, start):
         return STATUS_RISK, "地区不支持", code, ms, "region"
     if code == 403:
         return STATUS_WARN, "人机盾/风控 (403)", code, ms, "challenge"
+    if same_service and target_host == "api.anthropic.com" and code in (401, 405):
+        return STATUS_CLEAN, "可用", code, ms, None
     if 200 <= code < 300 and same_service:
         if target.path == "/generate_204" and code != 204:
             return STATUS_WARN, "连通性响应异常 (%d)" % code, code, ms, None
