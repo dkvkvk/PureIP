@@ -274,7 +274,7 @@ class WindowsDesktopTests(unittest.TestCase):
             for tab_id, names in (
                 ("home", ("查询", "本机")),
                 ("diag", ("复制报告", "重新体检")),
-                ("scan", ("导入日志", "开始扫描")),
+                ("scan", ("查我的公网 IP", "扫描剪贴板", "导入日志", "开始扫描")),
                 ("guard", ("暂停护盾", "刷新")),
                 ("history", ("清空历史",)),
                 ("settings", ("检查更新", "恢复默认", "保存")),
@@ -468,7 +468,8 @@ class WindowsDesktopTests(unittest.TestCase):
             for percent in (100, 125, 150, 200):
                 app = self.start_tab_app(scaling=percent * 4 / 300, geometry="580x500+20+20")
                 self.assertGreaterEqual(app.search_row.winfo_height(), app.entry.winfo_reqheight())
-                for page, text in (("diag", "复制报告"), ("scan", "开始扫描"),
+                for page, text in (("diag", "复制报告"), ("scan", "开始扫描"), ("scan", "查我的公网 IP"),
+                                   ("scan", "扫描剪贴板"), ("scan", "导入日志"),
                                    ("guard", "刷新"), ("history", "清空历史"), ("settings", "保存")):
                     with self.subTest(percent=percent, page=page):
                         app.switch_tab(page)
@@ -615,6 +616,79 @@ class WindowsDesktopTests(unittest.TestCase):
                     self.assert_active_tab(app, "settings")
                     self.assertIsNone(app._tabs["settings"].upd_state["download"])
                     launch.assert_not_called()
+        app.quit()
+
+    def test_scanner_checks_my_network_in_one_click_without_logs(self):
+        app = self.start_tab_app()
+        app.open_bulk()
+        tab = app._tabs["scan"]
+        with patch.object(app, "check_self_ip") as check, \
+                patch.object(tab.frame, "clipboard_get") as clipboard, \
+                patch("dkly_ip.ui.pages.scanner.filedialog.askopenfilename") as picker:
+            self.find_widget(tab.frame, tk.Button, "查我的公网 IP").invoke()
+        self.assert_active_tab(app, "home")
+        check.assert_called_once_with()
+        clipboard.assert_not_called()
+        picker.assert_not_called()
+        app.quit()
+
+    def test_scan_clipboard_starts_directly_and_only_previews_ip_addresses(self):
+        app = self.start_tab_app()
+        app.open_bulk()
+        tab = app._tabs["scan"]
+        with patch.object(tab.frame, "clipboard_get",
+                          return_value="request note 8.8.8.8 via 10.0.0.2; retry 8.8.8.8; 1.1.1.1"), \
+                patch("dkly_ip.ui.pages.scanner.scan_ips_batch",
+                      return_value={"entries": [], "summary": summarize_scan([])}) as scan:
+            self.assertIsNone(tab.cancel_event)
+            self.assertEqual(str(tab.clipboard_btn.cget("state")), "normal")
+            tab.clipboard_btn.invoke()
+            self.assertIsNotNone(tab.cancel_event)
+            self.assertEqual(str(tab.clipboard_btn.cget("state")), "disabled")
+            self.assertEqual(str(tab.import_btn.cget("state")), "disabled")
+            self.wait_for(app.root, lambda: tab.cancel_event is None)
+        self.assertEqual(scan.call_count, 1)
+        self.assertEqual(scan.call_args.args, (["8.8.8.8", "1.1.1.1"], None))
+        self.assertEqual(scan.call_args.kwargs["counts"], {"8.8.8.8": 2, "1.1.1.1": 1})
+        self.assertEqual(tab.entry.get("1.0", "end-1c"), "8.8.8.8  # 2x\n1.1.1.1  # 1x")
+        self.assertEqual(str(tab.clipboard_btn.cget("state")), "normal")
+        self.assertEqual(str(tab.import_btn.cget("state")), "normal")
+        app.quit()
+
+    def test_invalid_clipboard_preserves_draft_and_explains_next_action(self):
+        app = self.start_tab_app()
+        app.open_bulk()
+        tab = app._tabs["scan"]
+        tab.entry.insert("1.0", "8.8.8.8")
+        cases = (
+            (tk.TclError("clipboard unavailable"), "请先复制"),
+            ("no IP in this text", "没有找到 IP"),
+            ("10.0.0.2", "只找到内网地址"),
+            ("x" * 33, "剪贴板内容太长"),
+        )
+        with patch("dkly_ip.ui.pages.scanner.LOG_TEXT_LIMIT", 32), \
+                patch("dkly_ip.ui.pages.scanner.scan_ips_batch") as scan:
+            for result, message in cases:
+                with self.subTest(message=message), \
+                        patch.object(tab.frame, "clipboard_get", side_effect=[result]):
+                    tab.clipboard_btn.invoke()
+                    self.assertIn(message, tab.summary_label.cget("text"))
+                    self.assertEqual(tab.entry.get("1.0", "end-1c"), "8.8.8.8")
+        scan.assert_not_called()
+        app.quit()
+
+    def test_import_loads_a_preview_and_keeps_the_scan_confirmation(self):
+        app = self.start_tab_app()
+        app.open_bulk()
+        tab = app._tabs["scan"]
+        log = self.path.parent / "access.log"
+        log.write_text("8.8.8.8 request\n8.8.8.8 retry\n192.168.0.1 internal", encoding="utf-8")
+        with patch("dkly_ip.ui.pages.scanner.filedialog.askopenfilename", return_value=str(log)), \
+                patch("dkly_ip.ui.pages.scanner.scan_ips_batch") as scan:
+            tab.import_btn.invoke()
+        scan.assert_not_called()
+        self.assertEqual(tab.entry.get("1.0", "end-1c"), "8.8.8.8  # 2x")
+        self.assertIn("开始扫描", tab.summary_label.cget("text"))
         app.quit()
 
     def test_scan_extracts_counts_renders_filters_and_opens_result(self):

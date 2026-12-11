@@ -22,6 +22,9 @@ from ..widgets import button, context_menu, run_background
 from .base import Page, adaptive_wrap
 
 
+LOG_TEXT_LIMIT = 5 * 1024 * 1024
+
+
 class ScannerTab(Page):
     """内嵌日志风险扫描视图（支持导入日志、100 IP 极速扫描、双击回首页复核与导出封禁规则）。"""
 
@@ -43,14 +46,19 @@ class ScannerTab(Page):
         btnbar = tk.Frame(self.frame, bg=p["bg"])
         btnbar.pack(side="bottom", fill="x", pady=(6, 0))
 
-        # 顶部工具栏（右侧按钮先 pack 防被挤出）
         head = tk.Frame(self.frame, bg=p["bg"])
         head.pack(fill="x", pady=(2, 4))
-        button(head, "导入日志", self.import_log, bg=p["card2"], fg=p["fg"],
-               hover_bg=p["hover"], font=app.f_ui_s, padx=10, pady=2).pack(side="right")
-        hint = tk.Label(head, text="粘贴日志或导入文件（单次最多 %d 个唯一 IP）" % SCAN_LIMIT,
+        self.import_btn = button(head, "导入日志", self.import_log, bg=p["card2"], fg=p["fg"],
+                                 hover_bg=p["hover"], font=app.f_ui_s, padx=10, pady=3)
+        self.import_btn.pack(side="right")
+        button(head, "查我的公网 IP", self.check_my_network, bg=p["accent"], fg=p["accent_fg"],
+               hover_bg=p["accent_hover"], font=app.f_ui_b, padx=10, pady=3).pack(side="left")
+        self.clipboard_btn = button(head, "扫描剪贴板", self.scan_clipboard, bg=p["card2"], fg=p["fg"],
+                                    hover_bg=p["hover"], font=app.f_ui_s, padx=10, pady=3)
+        self.clipboard_btn.pack(side="left", padx=(6, 0))
+        hint = tk.Label(self.frame, text="查自己的公网 IP 会在首页显示结果。批量查 IP 时，复制 IP 列表或日志，再点「扫描剪贴板」。",
                         bg=p["bg"], fg=p["muted"], font=app.f_tiny, anchor="w", justify="left")
-        adaptive_wrap(hint).pack(side="left", fill="x", expand=True)
+        adaptive_wrap(hint).pack(fill="x", pady=(0, 4))
 
         self.entry = tk.Text(self.frame, bg=p["card"], fg=p["fg"], insertbackground=p["accent"],
                              relief="flat", font=app.f_mono, height=3,
@@ -61,7 +69,7 @@ class ScannerTab(Page):
         opts.pack(fill="x", pady=(0, 4))
         self.extract_mode = tk.BooleanVar(master=self.frame, value=True)
         self.skip_local = tk.BooleanVar(master=self.frame, value=True)
-        for text, var in (("提取文本中的 IP（统计频次）", self.extract_mode), ("忽略内网/回环 IP", self.skip_local)):
+        for text, var in (("自动找出 IP 并统计次数", self.extract_mode), ("跳过内网地址", self.skip_local)):
             tk.Checkbutton(opts, text=text, variable=var, bg=p["bg"], fg=p["fg"],
                            activebackground=p["bg"], activeforeground=p["fg"],
                            selectcolor=p["card2"], font=app.f_tiny, highlightthickness=0).pack(side="left", padx=(0, 12))
@@ -71,9 +79,9 @@ class ScannerTab(Page):
         prog_bg.pack_propagate(False)
         self.prog_fill = tk.Frame(prog_bg, bg=p["accent"], height=4)
 
-        self.summary_label = tk.Label(self.frame, text="导入日志或粘贴文本开始扫描",
+        self.summary_label = tk.Label(self.frame, text="等待批量扫描 · 每次最多 %d 个不同 IP" % SCAN_LIMIT,
                                       bg=p["bg"], fg=p["dim"], font=app.f_tiny, anchor="w")
-        self.summary_label.pack(fill="x", pady=(0, 4))
+        adaptive_wrap(self.summary_label).pack(fill="x", pady=(0, 4))
 
         filter_bar = tk.Frame(self.frame, bg=p["bg"])
         filter_bar.pack(fill="x", pady=(0, 4))
@@ -209,8 +217,30 @@ class ScannerTab(Page):
             self.app.switch_tab("home")
             self.app.query_value(ip_val)
 
+    def check_my_network(self):
+        self.app.switch_tab("home")
+        self.app.check_self_ip()
+
+    def scan_clipboard(self):
+        if self.cancel_event is not None:
+            return
+        try:
+            raw = self.frame.clipboard_get()
+        except tk.TclError:
+            self._input_hint("请先复制要扫描的 IP 或日志文字。")
+            return
+        if len(raw) > LOG_TEXT_LIMIT:
+            self._input_hint("剪贴板内容太长。请复制需要检查的片段，或选择「导入日志」。")
+            return
+        if self._load_log_text(raw):
+            self.do_scan_or_cancel()
+
+    def _input_hint(self, text):
+        self.summary_label.configure(text=text, fg=self.app.palette["warn_fg"])
+
     def import_log(self):
-        p = self.app.palette
+        if self.cancel_event is not None:
+            return
         path = filedialog.askopenfilename(
             parent=self.app.root, title="选择日志文件",
             filetypes=[("日志与文本文件", "*.log *.txt *.csv *.json"), ("所有文件", "*.*")],
@@ -219,22 +249,30 @@ class ScannerTab(Page):
             return
         try:
             with open(path, "r", encoding="utf-8", errors="replace") as fh:
-                raw = fh.read(5 * 1024 * 1024)
+                raw = fh.read(LOG_TEXT_LIMIT)
         except OSError as exc:
-            self.export_status.configure(text="读取失败：%s" % exc, fg=p["red"])
+            self._input_hint("读取日志失败：%s" % exc)
             return
-        self.extract_mode.set(True)
+        self._load_log_text(raw)
+
+    def _load_log_text(self, raw):
         ips, counts, skipped = extract_ips_with_counts(raw, exclude_local=self.skip_local.get())
         if not ips:
-            self.export_status.configure(text="未提取到公网 IP", fg=p["warn_fg"])
-            return
+            if skipped:
+                self._input_hint("只找到内网地址。要检测自己的公网 IP，请点击「查我的公网 IP」。")
+            else:
+                self._input_hint("没有找到 IP 地址。可以复制 8.8.8.8 这样的地址后再试。")
+            return False
         preview = ips[:SCAN_LIMIT]
+        self.extract_mode.set(True)
         self.imported_counts = {ip: counts[ip] for ip in preview}
         self.entry.delete("1.0", "end")
         self.entry.insert("1.0", "\n".join("%s  # %dx" % (ip, counts[ip]) for ip in preview))
         skip_note = " · 已忽略 %d 次内网" % skipped if skipped else ""
         self.summary_label.configure(
-            text="已载入 %d 个唯一 IP%s，点击「开始扫描」" % (len(preview), skip_note), fg=p["accent"])
+            text="已载入 %d 个 IP%s，点击「开始扫描」" % (len(preview), skip_note),
+            fg=self.app.palette["accent"])
+        return True
 
     def do_scan_or_cancel(self):
         app = self.app
@@ -268,8 +306,10 @@ class ScannerTab(Page):
         self.last_entries, self.last_invalid = [], invalid
         self.export_status.configure(text="")
         if not ips:
-            msg = "未提取到可扫描的公网 IP" if skipped else "请先输入或导入包含 IP 的文本"
+            msg = ("没有可扫描的公网 IP。可以点击上方「查我的公网 IP」。" if skipped else
+                   "可以粘贴 IP 列表，或点击上方「扫描剪贴板」。")
             self._show_lines([(msg, "err")])
+            self._input_hint(msg)
             self._update_filter_styles()
             return
         ips = ips[:SCAN_LIMIT]
@@ -277,6 +317,8 @@ class ScannerTab(Page):
         ev = threading.Event()
         self.cancel_event = ev
         self.go_btn.configure(text="中止扫描", bg=p["red"], fg="#ffffff")
+        self.clipboard_btn.configure(state="disabled")
+        self.import_btn.configure(state="disabled")
         self._set_progress(0, len(ips))
         self._show_lines([("正在并发扫描 %d 个唯一 IP…" % len(ips), "muted")])
 
@@ -296,6 +338,8 @@ class ScannerTab(Page):
         def done(res, error):
             self.cancel_event = None
             self.go_btn.configure(state="normal", text="开始扫描", bg=p["accent"], fg=p["accent_fg"])
+            self.clipboard_btn.configure(state="normal")
+            self.import_btn.configure(state="normal")
             self.prog_fill.place_forget()
             if error is not None:
                 msg = str(error) if isinstance(error, ApiError) else "扫描失败：%s" % error
