@@ -274,7 +274,7 @@ class WindowsDesktopTests(unittest.TestCase):
             for tab_id, names in (
                 ("home", ("查询", "本机")),
                 ("diag", ("复制报告", "重新体检")),
-                ("scan", ("查我的公网 IP", "扫描剪贴板", "导入日志", "开始扫描")),
+                ("scan", ("扫描剪贴板", "导入日志", "开始扫描")),
                 ("guard", ("暂停护盾", "刷新")),
                 ("history", ("清空历史",)),
                 ("settings", ("检查更新", "恢复默认", "保存")),
@@ -468,7 +468,7 @@ class WindowsDesktopTests(unittest.TestCase):
             for percent in (100, 125, 150, 200):
                 app = self.start_tab_app(scaling=percent * 4 / 300, geometry="580x500+20+20")
                 self.assertGreaterEqual(app.search_row.winfo_height(), app.entry.winfo_reqheight())
-                for page, text in (("diag", "复制报告"), ("scan", "开始扫描"), ("scan", "查我的公网 IP"),
+                for page, text in (("diag", "复制报告"), ("scan", "开始扫描"),
                                    ("scan", "扫描剪贴板"), ("scan", "导入日志"),
                                    ("guard", "刷新"), ("history", "清空历史"), ("settings", "保存")):
                     with self.subTest(percent=percent, page=page):
@@ -618,18 +618,19 @@ class WindowsDesktopTests(unittest.TestCase):
                     launch.assert_not_called()
         app.quit()
 
-    def test_scanner_checks_my_network_in_one_click_without_logs(self):
+    def test_scanner_keeps_public_ip_check_on_home(self):
         app = self.start_tab_app()
-        app.open_bulk()
-        tab = app._tabs["scan"]
-        with patch.object(app, "check_self_ip") as check, \
-                patch.object(tab.frame, "clipboard_get") as clipboard, \
-                patch("dkly_ip.ui.pages.scanner.filedialog.askopenfilename") as picker:
-            self.find_widget(tab.frame, tk.Button, "查我的公网 IP").invoke()
-        self.assert_active_tab(app, "home")
-        check.assert_called_once_with()
-        clipboard.assert_not_called()
-        picker.assert_not_called()
+        with patch.object(app, "check_self_ip") as check:
+            app.open_bulk()
+            self.assert_active_tab(app, "scan")
+            tab = app._tabs["scan"]
+            self.assertIsNotNone(self.find_widget(tab.frame, tk.Button, "扫描剪贴板"))
+            self.assertIsNone(self.find_widget(tab.frame, tk.Button, "查我的公网 IP"))
+            check.assert_not_called()
+            app.switch_tab("home")
+            app.root.update()
+            app.btn_self.event_generate("<Button-1>")
+            check.assert_called_once_with()
         app.quit()
 
     def test_scan_clipboard_starts_directly_and_only_previews_ip_addresses(self):

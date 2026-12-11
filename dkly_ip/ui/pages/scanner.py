@@ -51,12 +51,10 @@ class ScannerTab(Page):
         self.import_btn = button(head, "导入日志", self.import_log, bg=p["card2"], fg=p["fg"],
                                  hover_bg=p["hover"], font=app.f_ui_s, padx=10, pady=3)
         self.import_btn.pack(side="right")
-        button(head, "查我的公网 IP", self.check_my_network, bg=p["accent"], fg=p["accent_fg"],
-               hover_bg=p["accent_hover"], font=app.f_ui_b, padx=10, pady=3).pack(side="left")
-        self.clipboard_btn = button(head, "扫描剪贴板", self.scan_clipboard, bg=p["card2"], fg=p["fg"],
-                                    hover_bg=p["hover"], font=app.f_ui_s, padx=10, pady=3)
-        self.clipboard_btn.pack(side="left", padx=(6, 0))
-        hint = tk.Label(self.frame, text="查自己的公网 IP 会在首页显示结果。批量查 IP 时，复制 IP 列表或日志，再点「扫描剪贴板」。",
+        self.clipboard_btn = button(head, "扫描剪贴板", self.scan_clipboard, bg=p["accent"], fg=p["accent_fg"],
+                                    hover_bg=p["accent_hover"], font=app.f_ui_b, padx=10, pady=3)
+        self.clipboard_btn.pack(side="left")
+        hint = tk.Label(self.frame, text="批量检查 IP：复制 IP 列表或日志，再点「扫描剪贴板」，自动提取 IP 并统计出现次数。",
                         bg=p["bg"], fg=p["muted"], font=app.f_tiny, anchor="w", justify="left")
         adaptive_wrap(hint).pack(fill="x", pady=(0, 4))
 
@@ -217,10 +215,6 @@ class ScannerTab(Page):
             self.app.switch_tab("home")
             self.app.query_value(ip_val)
 
-    def check_my_network(self):
-        self.app.switch_tab("home")
-        self.app.check_self_ip()
-
     def scan_clipboard(self):
         if self.cancel_event is not None:
             return
@@ -259,7 +253,7 @@ class ScannerTab(Page):
         ips, counts, skipped = extract_ips_with_counts(raw, exclude_local=self.skip_local.get())
         if not ips:
             if skipped:
-                self._input_hint("只找到内网地址。要检测自己的公网 IP，请点击「查我的公网 IP」。")
+                self._input_hint("只找到内网地址。请复制包含公网 IP 的列表或日志。")
             else:
                 self._input_hint("没有找到 IP 地址。可以复制 8.8.8.8 这样的地址后再试。")
             return False
@@ -306,7 +300,7 @@ class ScannerTab(Page):
         self.last_entries, self.last_invalid = [], invalid
         self.export_status.configure(text="")
         if not ips:
-            msg = ("没有可扫描的公网 IP。可以点击上方「查我的公网 IP」。" if skipped else
+            msg = ("只找到内网地址。请在输入框粘贴包含公网 IP 的列表或日志。" if skipped else
                    "可以粘贴 IP 列表，或点击上方「扫描剪贴板」。")
             self._show_lines([(msg, "err")])
             self._input_hint(msg)
