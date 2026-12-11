@@ -187,6 +187,63 @@ class WindowsDesktopTests(unittest.TestCase):
         self.assertTrue(app.body.winfo_ismapped())
         app.quit()
 
+    def test_orb_switch_presents_only_the_completed_layout(self):
+        from ctypes import wintypes
+
+        app = self.start_tab_app(geometry="620x540+30+40")
+        root = app.root
+        user32 = ctypes.WinDLL("user32")
+        gdi32 = ctypes.WinDLL("gdi32")
+        create_region = bind(gdi32, "CreateRectRgn", (ctypes.c_int,) * 4, wintypes.HRGN)
+        get_region = bind(user32, "GetWindowRgn", (wintypes.HWND, wintypes.HRGN), ctypes.c_int)
+        get_rect = bind(user32, "GetWindowRect", (wintypes.HWND, ctypes.POINTER(wintypes.RECT)), wintypes.BOOL)
+        get_bounds = bind(gdi32, "GetRgnBox", (wintypes.HRGN, ctypes.POINTER(wintypes.RECT)), ctypes.c_int)
+        delete_region = bind(gdi32, "DeleteObject", (wintypes.HRGN,), wintypes.BOOL)
+        set_visible = bind(user32, "ShowWindow", (wintypes.HWND, ctypes.c_int), wintypes.BOOL)
+        is_visible = bind(user32, "IsWindowVisible", (wintypes.HWND,), wintypes.BOOL)
+        presented = []
+
+        def record_show(hwnd, command):
+            if command != 0:
+                region = create_region(0, 0, 0, 0)
+                box = wintypes.RECT()
+                try:
+                    has_region = get_region(hwnd, region)
+                    if has_region:
+                        get_bounds(region, ctypes.byref(box))
+                finally:
+                    delete_region(region)
+                rect = wintypes.RECT()
+                get_rect(hwnd, ctypes.byref(rect))
+                layout = app.orb_frame if app.collapsed else app.wrap
+                layout_rect = wintypes.RECT()
+                get_rect(layout.winfo_id(), ctypes.byref(layout_rect))
+                child = app.orb_icon if app.collapsed else app.bar
+                child_rect = wintypes.RECT()
+                get_rect(child.winfo_id(), ctypes.byref(child_rect))
+                presented.append((rect.right - rect.left, rect.bottom - rect.top,
+                                  app.wrap.winfo_manager(), app.orb_frame.winfo_manager(),
+                                  bool(is_visible(hwnd)),
+                                  (box.right, box.bottom) if has_region else None,
+                                  (layout_rect.right - layout_rect.left, layout_rect.bottom - layout_rect.top),
+                                  child_rect.right - child_rect.left))
+            return set_visible(hwnd, command)
+
+        def watch_binding(library, name, argtypes, restype):
+            return record_show if name == "ShowWindow" else bind(library, name, argtypes, restype)
+
+        with patch("dkly_ip.ui.widgets.bind", side_effect=watch_binding):
+            app.collapse(True)
+            app.collapse(False)
+        self.assertEqual(presented, [
+            (58, 58, "", "place", False, None, (58, 58), 58),
+            (620, 540, "place", "", False, (620, 540), (620, 540), 600),
+        ])
+        root.geometry("680x560")
+        root.update()
+        self.assertEqual((app.wrap.winfo_width(), app.wrap.winfo_height()), (680, 560))
+        app.quit()
+
     def test_six_navigation_tabs_and_open_actions_stay_in_single_window(self):
         app = self.start_tab_app()
         with patch("dkly_ip.ui.pages.diagnostics.run_full_diagnostics", side_effect=self.diagnostics_result), \

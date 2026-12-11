@@ -101,9 +101,11 @@ def _wrapper_handle(root, user32):
     return get_ancestor(child, 2) or child  # GA_ROOT = 2
 
 
-def set_taskbar_entry(root, visible, *, transparent_color=None):
-    """在窗口隐藏期间切换任务栏按钮和可选的透明背景。"""
+def set_taskbar_entry(root, visible, *, transparent_color=None, before_show=None):
+    """Commit window style and pending layout before presenting the native window."""
     if sys.platform != "win32":
+        if before_show is not None:
+            before_show()
         return
     try:
         from ctypes import wintypes as wt
@@ -139,6 +141,8 @@ def set_taskbar_entry(root, visible, *, transparent_color=None):
             set_style(hwnd, GWL_EXSTYLE, style)
             flags = SWP_NOSIZE | SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED
             set_pos(hwnd, None, 0, 0, 0, 0, flags)
+            if before_show is not None:
+                before_show()
         finally:
             if was_visible:
                 show(hwnd, restore)
@@ -153,7 +157,6 @@ def apply_window_shape(root, shape, width, height, radius=26):
     try:
         from ctypes import wintypes
 
-        root.update_idletasks()
         gdi32 = ctypes.WinDLL("gdi32")
         user32 = ctypes.WinDLL("user32")
         hwnd = _wrapper_handle(root, user32)

@@ -147,10 +147,9 @@ class App(HomeView, DesktopServices, Dialogs):
 
         # 悬浮球容器（收起态显示，使用透明抠图色避免任何方框）
         self.orb_frame = tk.Frame(self.root, bg=ORB_TRANSPARENT, width=ORB_SIZE, height=ORB_SIZE)
-        self.orb_frame.pack_propagate(False)
         self.orb_icon = CircleIcon(self.orb_frame, prefix="orb", bg=ORB_TRANSPARENT,
                                    level=STATUS_IDLE, cursor="hand2")
-        self.orb_icon.pack(fill="both", expand=True)
+        self.orb_icon.place(x=0, y=0, width=ORB_SIZE, height=ORB_SIZE)
         for w in (self.orb_frame, self.orb_icon):
             w.bind("<ButtonPress-1>", self._orb_down)
             w.bind("<B1-Motion>", self._orb_move)
@@ -159,7 +158,7 @@ class App(HomeView, DesktopServices, Dialogs):
 
         # 展开态主容器
         wrap = tk.Frame(self.root, bg=p["bg"])
-        wrap.pack(fill="both", expand=True)
+        wrap.place(x=0, y=0, relwidth=1, relheight=1)
         self.wrap = wrap
 
         # 顶部细状态光带（贴合窗口圆角）
@@ -478,9 +477,11 @@ class App(HomeView, DesktopServices, Dialogs):
 
     def _sync_window_shape(self):
         self._shape_job = None
-        w = self.root.winfo_width()
-        h = self.root.winfo_height()
-        if not self.root.winfo_ismapped() or w < 10 or h < 10:
+        if self.root.winfo_ismapped():
+            self._set_window_shape(self.root.winfo_width(), self.root.winfo_height())
+
+    def _set_window_shape(self, w, h):
+        if w < 10 or h < 10:
             return
         # Open Orbit 透明背景图标靠 transparentcolor 呈现，悬浮球模式无需硬裁切
         shape = "none" if self.collapsed else "round"
@@ -590,27 +591,40 @@ class App(HomeView, DesktopServices, Dialogs):
             self._expanded_height = h
             ox = max(left, min(self.root.winfo_x() + w - ORB_SIZE, right - ORB_SIZE))
             oy = max(top, min(self.root.winfo_y(), bottom - ORB_SIZE))
-            self.wrap.pack_forget()
+            self.wrap.place_forget()
             self.root.configure(bg=ORB_TRANSPARENT)
-            self.orb_frame.pack(fill="both", expand=True)
+            self.orb_frame.place(x=0, y=0, width=ORB_SIZE, height=ORB_SIZE)
             self.root.minsize(ORB_SIZE, ORB_SIZE)
-            self.root.geometry("%dx%d+%d+%d" % (ORB_SIZE, ORB_SIZE, ox, oy))
+            w, h, x, y = ORB_SIZE, ORB_SIZE, ox, oy
         else:
             w = max(380, self._expanded_width)
             h = max(200, self._expanded_height)
             ex = max(left, min(self.root.winfo_x() + ORB_SIZE - w, right - w))
             ey = max(top, min(self.root.winfo_y(), bottom - h))
-            self.orb_frame.pack_forget()
+            self.orb_frame.place_forget()
             self.root.configure(bg=self.palette["bg"])
-            self.wrap.pack(fill="both", expand=True)
+            self.wrap.place(x=0, y=0, relwidth=1, relheight=1)
             self.root.minsize(380, ORB_SIZE)
-            self.root.geometry("%dx%d+%d+%d" % (w, h, ex, ey))
+            x, y = ex, ey
+        self.root.geometry("%dx%d+%d+%d" % (w, h, x, y))
+        self._refresh_bar_title()
         set_taskbar_entry(self.root, visible=not self.collapsed,
-                          transparent_color=ORB_TRANSPARENT if self.collapsed else "")
+                          transparent_color=ORB_TRANSPARENT if self.collapsed else "",
+                          before_show=lambda: self._finish_window_layout(w, h))
         if not self.collapsed:
             self.entry.focus_set()
-        self._refresh_bar_title()
-        self._schedule_shape(self.root.winfo_width(), self.root.winfo_height())
+
+    def _finish_window_layout(self, width, height):
+        if self._shape_job is not None:
+            self.root.after_cancel(self._shape_job)
+            self._shape_job = None
+        if not self.collapsed:
+            # Tk delivers the parent's new geometry after its idle layout pass.
+            self.wrap.place_configure(width=width, height=height, relwidth=0, relheight=0)
+        self.root.update_idletasks()
+        self._set_window_shape(width, height)
+        if not self.collapsed:
+            self.wrap.place_configure(width="", height="", relwidth=1, relheight=1)
 
     def _cancel_auto_shrink(self):
         if self._shrink_job is not None:
