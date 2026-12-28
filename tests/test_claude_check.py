@@ -265,6 +265,21 @@ class ClaudeCheckTests(unittest.TestCase):
         self.overrides[cc.STATUS_URL] = Response("https://other.example")
         self.assertEqual(cc.run_claude_check().checks["official"].reason, "unknown")
 
+    def test_expiry_at_exact_deadline_for_fractional_clock_origins(self):
+        report = cc.run_claude_check()
+        for start in (5.1, 65535.2345):
+            report.finished = start
+            deadline = start + cc.VALID_SECONDS
+            for now, fresh in ((start - 1, False), (start, True), (deadline - 0.001, True),
+                               (deadline, False), (deadline + 0.001, False)):
+                with self.subTest(start=start, now=now), \
+                        patch("dkly_ip.claude_check.time.monotonic", return_value=now):
+                    self.assertEqual(report.fresh(), fresh)
+                    self.assertEqual(report.can_open_web(), fresh)
+                    self.assertEqual("过期" in report.summary(), not fresh)
+                    if not fresh:
+                        self.assertEqual(report.remaining(), 0)
+
     def test_egress_change_policy_and_stale_report(self):
         result = cc.run_claude_check("8.8.8.8")
         self.assertIn("相同", result.checks["exit"].detail)

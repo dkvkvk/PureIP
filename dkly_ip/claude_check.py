@@ -67,10 +67,14 @@ class ClaudeReport:
     finished: float = field(default_factory=time.monotonic)
 
     def remaining(self):
-        return VALID_SECONDS - (time.monotonic() - self.finished)
+        now = time.monotonic()
+        if now < self.finished:
+            return 0.0
+        # 先确定到期时刻，避免两次相减在满 60 秒时留下微小正数。
+        return max(0.0, self.finished + VALID_SECONDS - now)
 
     def fresh(self):
-        return 0 < self.remaining() <= VALID_SECONDS
+        return self.remaining() > 0
 
     def can_open_web(self):
         # 官方网页可能单独要求浏览器验证。API 故障并不等于网页不可用。
