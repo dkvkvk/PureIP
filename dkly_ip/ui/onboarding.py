@@ -37,7 +37,7 @@ TOUR_STEPS = (
         "target": "btn_diag",
         "side": "below",
         "title": "深度环境体检与 AI 测速",
-        "desc": "点顶部「体检」标签页：一键执行多源交叉验证、DNSBL 黑名单、RDAP 原生 IP、双栈/DNS 泄漏检测与 Claude/ChatGPT/Gemini 测速。",
+        "desc": "点「体检」查看出口风险、双栈和 DNS 提示，对比多个 AI 服务。用 Claude 前，点「Claude」单独检查网页登录、接口和官方服务状态。",
         "action": ("切到体检页", "open_diagnostics", True),
     },
     {

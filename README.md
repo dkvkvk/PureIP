@@ -27,6 +27,17 @@
 - **泄漏与原生检测**：RDAP 注册国家比对（识别疑似广播/非原生 IP）、IPv4/IPv6 双栈分流泄漏检测、系统 DNS 出口泄漏检测、系统时区与语言一致性比对。
 - **AI 与常用服务并发测速**：实测 Claude、ChatGPT、Gemini、Google、GitHub 连通状态、延迟与地区/风控拦截，支持一键复制完整体检报告。
 
+#### Claude 安全访问
+
+使用 Claude 网页或 Claude Code 前，点顶部 **Claude**，或在悬浮球右键菜单选择 **Claude 安全访问**。打开后自动检查，约 5 秒内给出结果，无需填写 Key。需要比较多个平台或检查双栈分流时，使用「体检」。
+
+1. 看顶部结论。若入口可连接，点「打开 Claude」前往固定的 [Claude 登录页](https://claude.ai/login)。如有证书错误或异常跳转，先检查网络，暂勿输入账号或密钥。
+2. 看具体项目。分别检查网页登录、Claude API 和控制台登录入口，并对照 [Claude 官方服务状态](https://status.claude.com/)。匿名 GET 返回预期的 401 或 405 只代表接口有响应。遇到网页验证时由用户在官方页面完成，程序不会尝试通过验证。
+3. 换网后点「重新检查」。PureIP 通过 [ipwho.is 的 HTTPS 接口](https://ipwhois.io/documentation) 查询当前公网出口、地区和时差，与本次运行上一次成功获取的出口对比。变化或超过 60 秒时需要复查。地区提示参考 [Anthropic 支持地区政策](https://www.anthropic.com/legal/supported-regions) 的 2026-11-12 版本，出口位置不能证明实际使用资格。
+4. 需要排查浏览器时，点「WebRTC 自检」。本地页面只检查浏览器是否向该页提供明文 IP，不显示或上传地址，不请求摄像头或麦克风权限，不连接外部 STUN/TURN 服务。没有候选地址时会显示无法判断。
+
+**隐私与边界**  专项检查不登录、不调用模型，不读取 Claude 会话文件或 API Key，不修改网络、代理和时区。它只识别 PureIP 进程可见的自定义 API 地址和 Node 证书校验设置，不访问自定义地址。「复制摘要」省略完整 IP、DNS 地址和网关地址。浏览器、Claude Code 和 PureIP 可能走不同线路。DNS 配置和本地 WebRTC 结果都不能证明不存在泄漏，网络可达也不能预测账号状态。
+
 ### 3. 入站日志风险扫描器 & 防火墙封禁规则导出
 - **一键批量检查**：复制 IP 列表或日志文字，打开「扫描」并点「扫描剪贴板」。查自己当前的公网出口时，点「首页」→「本机」。
 - **日志导入与频次统计**：支持直接导入 `.log / .txt / .csv / .json`（Nginx / SSH / 防火墙日志）或粘贴文本，自动提取公网 IP、统计出现频次并可选忽略内网/回环地址。
@@ -39,7 +50,7 @@
 - **多维本地隐私检测**：结合 **OpenPhish 社区钓鱼库（拉取至本机内存离线比对，不上传浏览记录）**、钓鱼 URL 启发式规则、HTTPS/TLS 证书校验与落地 IP 风险评估；安全网页静默不打扰，发现可疑/高危即时弹出气泡提醒，支持白名单增删管理。
 
 ### 5. 桌面效率与系统集成
-- **统一单窗口多标签**：顶部极简下划线导航栏一键切换 **首页 / 体检 / 扫描 / 护盾 / 历史 / 设置**，彻底告别套娃弹窗。
+- **统一单窗口多标签**：顶部导航栏一键切换 **首页 / 体检 / 扫描 / 护盾 / 历史 / 设置 / Claude**。
 - **开机自启动（支持静默进托盘）**：设置页一键开启开机自启与「开机时静默隐藏到托盘」（`--minimized`），开机无闪屏直驻系统托盘，后台照常运行守护。
 - **自动检测更新 & 一键热更新重启**：启动静默检查 GitHub Releases（支持 403 限流自动回退），发现新版时标题栏与托盘提醒；点击「一键更新并重启」自动下载、校验 PE 文件头与 `SHA256SUMS.txt`，原地替换并重启。
 - **剪贴板提示、热键与单实例**：空输入框回车直查剪贴板 IP/域名/链接；全局快捷键 `Ctrl+Alt+I` 随时唤出；10 分钟本地缓存；6 步箭头指向型新手引导。
@@ -64,8 +75,9 @@
 | 快捷键 | 操作 |
 | --- | --- |
 | `Ctrl+1`–`Ctrl+6` | 依次切到首页、体检、扫描、护盾、历史、设置 |
+| `Ctrl+7` | 打开 Claude 安全访问 |
 | `Ctrl+F` | 在首页或历史页聚焦当前搜索框 |
-| `F5` / `Ctrl+R` | 在首页重查本机，在体检页重新体检，在护盾页刷新记录 |
+| `F5` / `Ctrl+R` | 在首页重查本机，在体检页或 Claude 页重新检查，在护盾页刷新记录 |
 | `Esc` | 关闭当前引导，或将主窗口缩为悬浮球 |
 
 ---
@@ -96,6 +108,7 @@ python ip_terminal.py              # 启动主窗口
 python ip_terminal.py --minimized  # 静默启动并最小化到系统托盘
 python ip_terminal.py 8.8.8.8      # 打开并立即查询指定 IP / 域名 / 网址
 python ip_terminal.py --diag       # 直接切到「体检」标签页
+python ip_terminal.py --claude     # 打开 Claude 安全访问并检查网络
 python ip_terminal.py --bulk       # 直接切到「扫描」标签页
 python ip_terminal.py --history    # 直接切到「历史」标签页
 python ip_terminal.py --guide      # 重新打开 6 步箭头新手引导
@@ -104,7 +117,7 @@ python ip_terminal.py --version    # 查看当前版本号
 ```
 
 ### 运行离线单元测试
-所有单元测试均为离线 Mock 测试，不依赖外网：
+单元测试不依赖外网。单实例测试使用本机回环连接，WebRTC 模拟测试在有 Node.js 的环境中运行，使用软件无需安装 Node.js。
 
 ```bash
 python -m unittest discover -s tests -v
@@ -112,7 +125,8 @@ python -m unittest discover -s tests -v
 
 ### 代码组织
 
-- `dkly_ip/ui/main_window.py` 管理窗口状态和六页导航，`ui/home_view.py` 负责首页查询与结果展示，`ui/pages/` 按页面组织其他功能。
+- `dkly_ip/ui/main_window.py` 管理窗口状态和七页导航，`ui/home_view.py` 负责首页查询与结果展示，`ui/pages/` 按页面组织其他功能。
+- `dkly_ip/claude_check.py` 负责 Claude 访问检查与摘要，`assets/webrtc.html` 是随程序打包的本地浏览器自检页。
 - `ui/desktop_services.py` 管理托盘、全局热键、巡检、网页护盾和静默更新。
 - `dkly_ip/net.py` 提供共享 TLS 上下文和响应体限制，`dkly_ip/cache.py` 提供线程安全的有界缓存。设置页的「清缓存」可清除查询、体检、护盾和情报库缓存。
 

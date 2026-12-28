@@ -13,6 +13,7 @@ from types import SimpleNamespace
 from unittest.mock import call, patch
 
 from dkly_ip import config, win_hotkey
+from dkly_ip.claude_check import Check, ClaudeReport, LABELS, WEB_URL
 from dkly_ip.env_check import check_environment
 from dkly_ip.reputation import _dnsbl_summary, build_reputation
 from dkly_ip.scanner import summarize_scan
@@ -25,6 +26,14 @@ from dkly_ip.winapi import bind
 
 UPDATE = {"current": "2.7.0", "latest": "2.8.0", "has_update": True, "notes": "offline fixture",
           "html_url": RELEASES_PAGE + "/tag/v2.8.0", "download_url": RELEASES_PAGE + "/download/v2.8.0/PureIP.exe"}
+PAGES = ("home", "diag", "scan", "guard", "history", "settings", "claude")
+
+
+def claude_report(previous=""):
+    checks = {key: Check(STATUS_CLEAN, "检查完成") for key in LABELS}
+    checks["web"] = Check(STATUS_CLEAN, "可连接 · 证书通过 · 25 ms")
+    return ClaudeReport(checks, "Claude 入口可连接", "网络变化后请重新检查。", STATUS_CLEAN,
+                        "2026-12-01 15:04:03", "8.8.8.8")
 
 
 @unittest.skipUnless(sys.platform == "win32", "需要真实 Windows 桌面")
@@ -33,6 +42,9 @@ class WindowsDesktopTests(unittest.TestCase):
         guard = patch("dkly_ip.ui.main_window.BrowserMonitor.configure")
         guard.start()
         self.addCleanup(guard.stop)
+        claude = patch("dkly_ip.ui.pages.claude.run_claude_check", side_effect=claude_report)
+        self.check_claude = claude.start()
+        self.addCleanup(claude.stop)
         for target in ("urllib.request.urlopen", "socket.create_connection", "socket.getaddrinfo"):
             network = patch(target, side_effect=AssertionError("Desktop tests must remain offline"))
             network.start()
@@ -133,7 +145,7 @@ class WindowsDesktopTests(unittest.TestCase):
     def assert_active_tab(self, app, active):
         app.root.update()
         self.assertEqual(app._active_tab, active)
-        self.assertEqual(set(app._nav_lines), {"home", "diag", "scan", "guard", "history", "settings"})
+        self.assertEqual(tuple(app._nav_lines), PAGES)
         for tab_id, line in app._nav_lines.items():
             expected = "accent" if tab_id == active else "divider"
             self.assertEqual(line.cget("bg"), app.palette[expected], tab_id)
@@ -244,17 +256,18 @@ class WindowsDesktopTests(unittest.TestCase):
         self.assertEqual((app.wrap.winfo_width(), app.wrap.winfo_height()), (680, 560))
         app.quit()
 
-    def test_six_navigation_tabs_and_open_actions_stay_in_single_window(self):
+    def test_navigation_tabs_and_open_actions_stay_in_single_window(self):
         app = self.start_tab_app()
         with patch("dkly_ip.ui.pages.diagnostics.run_full_diagnostics", side_effect=self.diagnostics_result), \
                 patch("dkly_ip.ui.pages.settings.check_for_update", return_value=UPDATE) as check:
-            for tab_id in ("home", "diag", "scan", "guard", "history", "settings"):
+            for tab_id in PAGES:
                 with self.subTest(nav=tab_id):
                     app._nav_buttons[tab_id].event_generate("<Button-1>")
                     self.assert_active_tab(app, tab_id)
             for action, expected in ((app.open_diagnostics, "diag"), (app.open_bulk, "scan"),
                                      (app.open_web_guard, "guard"), (app.open_history, "history"),
-                                     (app.open_settings, "settings"), (app.open_update_dialog, "settings")):
+                                     (app.open_settings, "settings"), (app.open_update_dialog, "settings"),
+                                     (app.open_claude, "claude")):
                 with self.subTest(action=action.__name__):
                     app.switch_tab("home")
                     with patch("tkinter.Toplevel", side_effect=AssertionError("Unexpected Toplevel")) as toplevel:
@@ -278,11 +291,14 @@ class WindowsDesktopTests(unittest.TestCase):
                 ("guard", ("暂停护盾", "刷新")),
                 ("history", ("清空历史",)),
                 ("settings", ("检查更新", "恢复默认", "保存")),
+                ("claude", ("复制摘要", "重新检查", "打开 Claude", "WebRTC 自检")),
             ):
                 app.switch_tab(tab_id)
                 tab = app._tabs.get(tab_id)
                 if tab_id == "diag":
                     self.wait_for(root, lambda: not tab._running)
+                if tab_id == "claude":
+                    self.wait_for(root, lambda: not app._claude_running)
                 root.update()
                 for name in names:
                     with self.subTest(tab=tab_id, button=name):
@@ -301,12 +317,12 @@ class WindowsDesktopTests(unittest.TestCase):
                         self.assertGreaterEqual(button.winfo_height(), button.winfo_reqheight())
         app.quit()
 
-    def test_ctrl_number_shortcuts_switch_six_pages_and_preserve_input(self):
+    def test_ctrl_number_shortcuts_switch_pages_and_preserve_input(self):
         app = self.start_tab_app()
         app.entry.focus_force()
         app.entry.insert(0, "8.8.8.8")
         with patch("dkly_ip.ui.pages.diagnostics.run_full_diagnostics", side_effect=self.diagnostics_result):
-            for index, page in enumerate(("home", "diag", "scan", "guard", "history", "settings"), 1):
+            for index, page in enumerate(PAGES, 1):
                 app.root.focus_force()
                 app.root.event_generate("<Control-Key-%d>" % index)
                 self.assert_active_tab(app, page)
@@ -342,6 +358,104 @@ class WindowsDesktopTests(unittest.TestCase):
         with patch.object(app._tabs["guard"], "refresh") as refresh:
             app.root.event_generate("<F5>")
             refresh.assert_called_once_with()
+        app.open_claude()
+        with patch.object(app._tabs["claude"], "run") as run:
+            app.root.event_generate("<Control-r>")
+            run.assert_called_once_with()
+        app.quit()
+
+    def test_claude_launch_copy_and_open_are_isolated_from_home_and_account_data(self):
+        app = self.start_tab_app(auto_check_self=True)
+        app.last_result = {"kind": "ip", "data": {"ip": "1.1.1.1"}}
+        before = self.path.read_bytes()
+        with patch.object(app, "_open_url") as browser, patch.object(app, "_clipboard") as copy, \
+                patch.object(app, "check_self_ip") as home:
+            app.handle_launch(["--claude"], initial=True)
+            self.assert_active_tab(app, "claude")
+            self.wait_for(app.root, lambda: not app._claude_running)
+            home.assert_not_called()
+            browser.assert_not_called()
+            self.check_claude.assert_called_once_with("")
+            page = app._tabs["claude"]
+            self.assertIn("证书通过", page.rows["web"][1].cget("text"))
+            page.copy_btn.invoke()
+            app._foot_links[0].event_generate("<Button-1>")
+            self.assertEqual(copy.call_args_list, [call(app._claude_report.summary())] * 2)
+            self.assertNotIn("8.8.8.8", copy.call_args.args[0])
+            self.assertNotIn("1.1.1.1", copy.call_args.args[0])
+            page.open_btn.invoke()
+            browser.assert_called_once_with(WEB_URL)
+            page.rtc_btn.invoke()
+            local_url = browser.call_args.args[0]
+            self.assertTrue(local_url.startswith("file:///"))
+            self.assertTrue(local_url.endswith("/assets/webrtc.html"))
+            self.assertEqual(self.path.read_bytes(), before)
+            self.assertEqual(app.history, [])
+            self.assertIsNone(app._egress)
+            self.assertEqual(app.last_result["data"]["ip"], "1.1.1.1")
+
+    def test_claude_expiry_and_unconfirmed_results_disable_open_and_never_copy_stale_data(self):
+        app = self.start_tab_app()
+        app.open_claude()
+        page = app._tabs["claude"]
+        self.wait_for(app.root, lambda: not app._claude_running)
+        with patch.object(app, "_open_url") as browser, patch.object(app, "_clipboard") as copy:
+            app._claude_report.finished -= 61
+            page.open_btn.invoke()
+            self.assertIn("过期", page.headline.cget("text"))
+            self.assertEqual(str(page.open_btn.cget("state")), "disabled")
+            unsafe = claude_report()
+            unsafe.status = STATUS_RISK
+            unsafe.checks["web"] = Check(STATUS_RISK, "异常跳转", "redirect")
+            self.check_claude.side_effect = [unsafe, OSError("private error")]
+            page.run_btn.invoke()
+            self.assertEqual(str(page.copy_btn.cget("state")), "disabled")
+            self.wait_for(app.root, lambda: not app._claude_running)
+            self.check_claude.assert_called_with("8.8.8.8")
+            page.open_btn.invoke()
+            page.open_web()
+            self.assertIn("异常跳转", page.rows["web"][1].cget("text"))
+            page.run_btn.invoke()
+            self.wait_for(app.root, lambda: not app._claude_running)
+            self.assertIsNone(app._claude_report)
+            self.assertEqual(str(page.open_btn.cget("state")), "disabled")
+            self.assertNotIn("private error", "".join(self.labels(page.frame)))
+            app._copy_active_result()
+            copy.assert_not_called()
+            browser.assert_not_called()
+
+    def test_claude_in_flight_theme_rebuild_and_reentry_use_one_job(self):
+        app = self.start_tab_app(theme="violet")
+        release, started = threading.Event(), threading.Event()
+        self.addCleanup(release.set)
+
+        def check(previous):
+            started.set()
+            release.wait(3)
+            return claude_report(previous)
+
+        self.check_claude.side_effect = check
+        app.open_claude()
+        page = app._tabs["claude"]
+        self.assertTrue(started.wait(1))
+        self.assertTrue(app._claude_running)
+        self.assertEqual(str(page.open_btn.cget("state")), "disabled")
+        page.run()
+        app.switch_tab("home")
+        app.open_claude()
+        app.cycle_theme()
+        self.assertFalse(page.frame.winfo_exists())
+        self.assert_active_tab(app, "claude")
+        new = app._tabs["claude"]
+        self.assertEqual(new.frame.cget("bg"), "#09090B")
+        release.set()
+        self.wait_for(app.root, lambda: not app._claude_running)
+        self.assertEqual(str(new.open_btn.cget("state")), "normal")
+        self.assertIn(new._expiry, self.pending_timers(app.root))
+        expiry = new._expiry
+        app.cycle_theme()
+        self.assertNotIn(expiry, self.pending_timers(app.root))
+        self.check_claude.assert_called_once_with("")
         app.quit()
 
     def test_escape_closes_the_guide_before_collapsing_the_main_window(self):
@@ -447,6 +561,7 @@ class WindowsDesktopTests(unittest.TestCase):
                 for page, label in (
                     ("home", lambda: app.sub_label),
                     ("diag", lambda: app._tabs["diag"].source_label),
+                    ("claude", lambda: app._tabs["claude"].advice),
                     ("settings", lambda: app._tabs["settings"].live_summary),
                 ):
                     with self.subTest(theme=theme, page=page):
@@ -470,7 +585,8 @@ class WindowsDesktopTests(unittest.TestCase):
                 self.assertGreaterEqual(app.search_row.winfo_height(), app.entry.winfo_reqheight())
                 for page, text in (("diag", "复制报告"), ("scan", "开始扫描"),
                                    ("scan", "扫描剪贴板"), ("scan", "导入日志"),
-                                   ("guard", "刷新"), ("history", "清空历史"), ("settings", "保存")):
+                                   ("guard", "刷新"), ("history", "清空历史"), ("settings", "保存"),
+                                   ("claude", "复制摘要"), ("claude", "打开 Claude"), ("claude", "WebRTC 自检")):
                     with self.subTest(percent=percent, page=page):
                         app.switch_tab(page)
                         app.root.update()

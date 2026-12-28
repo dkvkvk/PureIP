@@ -226,12 +226,9 @@ def _configured_dns_servers(timeout):
         return [parts[1] for parts in entries if len(parts) >= 2 and parts[0] == "nameserver"]
 
 
-def check_dns_leak(egress_cc, timeout=5) -> Tuple[Optional[str], str]:
-    """评估系统已配置解析器，地址仅作为线索，无法验证实际递归出口。"""
-    try:
-        entries = _configured_dns_servers(min(timeout, DIAGNOSTICS_TIMEOUT))
-    except (OSError, subprocess.SubprocessError):
-        return DNS_UNKNOWN
+def configured_dns(timeout=5):
+    """返回系统配置的解析器，保留顺序并去重。读取失败与空列表分别处理。"""
+    entries = _configured_dns_servers(min(timeout, DIAGNOSTICS_TIMEOUT))
     servers = {}
     for entry in entries:
         try:
@@ -242,6 +239,15 @@ def check_dns_leak(egress_cc, timeout=5) -> Tuple[Optional[str], str]:
             address = address.ipv4_mapped
         if not address.is_unspecified and not address.is_multicast:
             servers[str(address)] = address
+    return servers
+
+
+def check_dns_leak(egress_cc, timeout=5) -> Tuple[Optional[str], str]:
+    """评估系统已配置解析器，地址仅作为线索，无法验证实际递归出口。"""
+    try:
+        servers = configured_dns(timeout)
+    except (OSError, subprocess.SubprocessError):
+        return DNS_UNKNOWN
     if not servers:
         return None, "系统未提供可识别的 DNS 服务器地址"
 
@@ -352,7 +358,7 @@ def _probe_result(name, url, status, summary, code=None, ms=None, finding=None):
             "summary": summary, "finding": finding}
 
 
-def _probe_response(url, response, start):
+def _probe_response(url, response, start, *, strict_claude=False):
     code = getattr(response, "status", None) or getattr(response, "code", None) or 200
     headers = getattr(response, "headers", None) or {}
     final_url = getattr(response, "geturl", lambda: url)() or url
@@ -375,9 +381,13 @@ def _probe_response(url, response, start):
         return STATUS_RISK, "地区不支持 (451)", code, ms, "region"
     challenge_header = headers.get("CF-Mitigated", "").strip().lower() == "challenge"
     claude_accepts_auth_error = url == CLAUDE_MESSAGES_URL and code in (401, 405)
+    if strict_claude and not api_probe and challenge_header:
+        return STATUS_WARN, "需浏览器验证 (%d)" % code, code, ms, "challenge"
 
+    # 控制台的标题可能排在首屏资源预加载标签之后（实测约 6.6 KB）。
+    limit = 16 * 1024 if strict_claude and not api_probe and code == 200 else 4096
     try:
-        body = response.read(4096).decode("utf-8-sig", "replace") if code != 204 else ""
+        body = response.read(limit).decode("utf-8-sig", "replace") if code != 204 else ""
     except NETWORK_ERRORS:
         if (code < 400 or claude_accepts_auth_error) and not challenge_header:
             raise
@@ -412,11 +422,28 @@ def _probe_response(url, response, start):
     if region_error or ((api_probe or not challenge_header) and
                         any(REGION_MESSAGE.search(message) or REGION_CODE.search(message) for message in messages)):
         return STATUS_RISK, "地区不支持", code, ms, "region"
-    if (challenge_header or code == 403 or "verify you are human" in visible
-            or ("just a moment" in visible and "/cdn-cgi/challenge-platform/" in body)):
+    challenge = (challenge_header or "verify you are human" in visible
+                 or ("just a moment" in visible and "/cdn-cgi/challenge-platform/" in body))
+    if strict_claude and code == 403 and not challenge:
+        return STATUS_WARN, "请求被拒绝 (403)", code, ms, "denied"
+    if challenge or code == 403:
         return STATUS_WARN, "人机盾/风控 (%d)" % code, code, ms, "challenge"
 
     unexpected = "连通性响应异常 (%d)" % code
+    if strict_claude and (200 <= code < 300 or claude_accepts_auth_error):
+        # 专项检查须有明确的服务响应，避免把被替换的登录页、空白响应当作通过。
+        if url == CLAUDE_MESSAGES_URL:
+            error = data.get("error") if isinstance(data, dict) else None
+            expected = (claude_accepts_auth_error and isinstance(error, dict)
+                        and error.get("type") in ("authentication_error", "invalid_request_error"))
+            if code == 405 and (visible == "method not allowed" or
+                                (isinstance(data, dict) and data.get("detail") == "Method Not Allowed")):
+                expected = True
+        else:
+            expected = code == 200 and re.search(
+                r"<title\b[^>]*>[^<]{0,100}\bclaude\b|<meta\b[^>]*\bcontent=[\"']claude\b", body)
+        if not expected:
+            return STATUS_WARN, unexpected, code, ms, "unexpected"
     if claude_accepts_auth_error:
         if final.path != target.path or body.lstrip().startswith("<"):
             return STATUS_WARN, unexpected, code, ms, None

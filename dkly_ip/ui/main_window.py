@@ -26,7 +26,7 @@ from ..win_hotkey import GlobalHotkey
 from ..win_tray import SystemTray
 from .dialogs import Dialogs
 from .geometry import restored_geometry, screen_bounds
-from .tabs import DiagnosticsTab, GuardTab, HistoryTab, ScannerTab, SettingsTab
+from .tabs import ClaudeTab, DiagnosticsTab, GuardTab, HistoryTab, ScannerTab, SettingsTab
 from .theme import font_factory, get_theme, next_theme
 from .widgets import CircleIcon, StatusDot, apply_window_shape, context_menu, set_icon, set_taskbar_entry
 from .desktop_services import DesktopServices
@@ -36,7 +36,7 @@ from .home_view import HomeView
 ORB_SIZE = 58
 ORB_TRANSPARENT = "#010203"
 NAV_ITEMS = (("home", "首页"), ("diag", "体检"), ("scan", "扫描"),
-             ("guard", "护盾"), ("history", "历史"), ("settings", "设置"))
+             ("guard", "护盾"), ("history", "历史"), ("settings", "设置"), ("claude", "Claude"))
 
 
 class App(HomeView, DesktopServices, Dialogs):
@@ -73,6 +73,9 @@ class App(HomeView, DesktopServices, Dialogs):
         self._latest_update = None
         self._tabs = {}
         self._active_tab = "home"
+        self._claude_running = False
+        self._claude_report = None
+        self._claude_last_ip = ""
         self._egress = None
         self._showing_self = False
         self._shape_key = None
@@ -214,7 +217,7 @@ class App(HomeView, DesktopServices, Dialogs):
         self.status.pack(side="left", fill="x", expand=True)
         self._foot_links = []
         for text, cmd in (
-            ("复制", self.copy_result),
+            ("复制", self._copy_active_result),
             ("引导", self.open_guide),
         ):
             lbl = tk.Label(actions, text=text, bg=p["bg"], fg=p["muted"], font=self.f_ui_s,
@@ -346,6 +349,7 @@ class App(HomeView, DesktopServices, Dialogs):
             "guard": GuardTab,
             "history": HistoryTab,
             "settings": SettingsTab,
+            "claude": ClaudeTab,
         }
         cls = builders.get(tab_id)
         if cls is None:
@@ -416,8 +420,8 @@ class App(HomeView, DesktopServices, Dialogs):
     def _shortcut_refresh(self, _event=None):
         if self._active_tab == "home":
             self.check_self_ip()
-        elif self._active_tab == "diag":
-            self._tabs["diag"].run()
+        elif self._active_tab in ("diag", "claude"):
+            self._tabs[self._active_tab].run()
         elif self._active_tab == "guard":
             self._tabs["guard"].refresh()
         else:
@@ -434,6 +438,15 @@ class App(HomeView, DesktopServices, Dialogs):
 
     def open_diagnostics(self):
         self.switch_tab("diag")
+
+    def open_claude(self):
+        self.switch_tab("claude")
+
+    def _copy_active_result(self):
+        if self._active_tab == "claude":
+            self._tabs["claude"].copy_report()
+        else:
+            self.copy_result()
 
     def open_bulk(self):
         self.switch_tab("scan")
@@ -519,6 +532,7 @@ class App(HomeView, DesktopServices, Dialogs):
         menu.add_command(label="立即检测本机 IP", command=self.check_self_ip)
         menu.add_command(label="环境体检 & AI 测速",
                          command=lambda: (self.collapse(False), self.open_diagnostics()))
+        menu.add_command(label="Claude 安全访问", command=self.open_claude)
         if self._egress and self._egress.get("ip"):
             menu.add_command(label="复制本机 IP (%s)" % self._egress["ip"],
                              command=lambda: self._clipboard(self._egress["ip"]))
@@ -707,14 +721,14 @@ class App(HomeView, DesktopServices, Dialogs):
             self.activate()
         for flag, open_dialog in (("--help-window", self.open_help), ("--bulk", self.open_bulk),
                                   ("--history", self.open_history), ("--guide", self.open_guide),
-                                  ("--diag", self.open_diagnostics)):
+                                  ("--diag", self.open_diagnostics), ("--claude", self.open_claude)):
             if flag in args:
                 open_dialog()
         positional = [a for a in args if a and not a.startswith("-")]
         if positional:
             self._launch_queries.append(positional[0])
             self._run_next_launch_query()
-        elif initial and auto_check_self_enabled(self.cfg):
+        elif initial and "--claude" not in args and auto_check_self_enabled(self.cfg):
             self.check_self_ip()
         if initial and not args and not onboarding_done(self.cfg):
             self._guide_job = self.root.after(450, self._show_startup_guide)
