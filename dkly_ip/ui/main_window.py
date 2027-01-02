@@ -73,7 +73,7 @@ class App(HomeView, DesktopServices, Dialogs):
         self._latest_update = None
         self._tabs = {}
         self._active_tab = "home"
-        self._claude_running = False
+        self._claude_job = None
         self._claude_report = None
         self._claude_last_ip = ""
         self._egress = None
@@ -442,6 +442,10 @@ class App(HomeView, DesktopServices, Dialogs):
     def open_claude(self):
         self.switch_tab("claude")
 
+    @property
+    def _claude_running(self):
+        return self._claude_job is not None
+
     def _copy_active_result(self):
         if self._active_tab == "claude":
             self._tabs["claude"].copy_report()
@@ -687,6 +691,8 @@ class App(HomeView, DesktopServices, Dialogs):
         if self._closing:
             return
         self._closing = True
+        if self._claude_job is not None:
+            self._claude_job.cancel.set()
         self._cancel_auto_shrink()
         self.stop_monitor()
         for attr in ("_update_job", "_shape_job", "_guide_job", "_instance_job"):

@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>浏览器出口检查 · PureIP</title>
+<style>
+  :root {color-scheme:light dark;--bg:#f3f6f9;--card:white;--ink:#142738;--muted:#526478;
+         --accent:#00726e;--line:#dbe3ea;--tint:#e5f7f3;--warn:#a54912}
+  @media(prefers-color-scheme:dark) {
+    :root {--bg:#0b0f17;--card:#141b27;--ink:#f1f5fb;--muted:#acbbcf;
+           --accent:#55dfce;--line:#2d3949;--tint:#133535;--warn:#ffbe68}
+  }
+  * {box-sizing:border-box}
+  body {margin:0;background:var(--bg);color:var(--ink);font:16px/1.7 system-ui,"Microsoft YaHei UI",sans-serif}
+  main {width:min(90%,570px);margin:clamp(28px,13vh,140px) auto}
+  header {display:flex;align-items:center;gap:10px;font:600 15px monospace;letter-spacing:.07em}
+  header:before {content:"";width:16px;height:16px;border:4px solid var(--accent);border-right-color:transparent;
+                 transform:rotate(-24deg);border-radius:50%}
+  header span {margin-left:auto;color:var(--muted);font:14px system-ui}
+  section {border:1px solid var(--line);border-radius:18px;padding:clamp(20px,5vw,36px);
+           background:var(--card);margin:24px 0 15px}
+  #status {display:inline-block;color:var(--accent);background:var(--tint);padding:3px 12px;
+           border-radius:18px;font-size:14px;font-weight:600}
+  #status.failed {color:var(--warn);background:transparent;padding-left:0}
+  h1 {font-size:clamp(23px,5vw,31px);line-height:1.32;margin:20px 0 12px}
+  p,footer {color:var(--muted);margin:0}
+  footer {font-size:14px}
+</style>
+<main>
+  <header>PUREIP <span>Claude 安全访问</span></header>
+  <section role="status" aria-live="polite">
+    <div id="status">正在检查</div>
+    <h1 id="heading">正在对比浏览器出口</h1>
+    <p id="detail">通常只需几秒。请暂时保持本页打开，结果会自动返回 PureIP。</p>
+  </section>
+  <footer>本页向 ipify 查询 HTTPS 出口，并通过 Cloudflare STUN 检查 WebRTC 地址。服务方能看到各自连接的来源 IP。地址仅回传本机 PureIP 比对，不请求摄像头或麦克风权限。</footer>
+</main>
+<script>
+'use strict';
+async function echo(url, signal) {
+  try {
+    const response = await fetch(url, {signal, cache:'no-store', credentials:'omit',
+      redirect:'error', referrerPolicy:'no-referrer'});
+    if (!response.ok) return '';
+    const address = (await response.text()).trim();
+    return /^[\da-fA-F:.]{2,45}$/.test(address) ? address : '';
+  } catch { return ''; }
+}
+
+function collect(result) {
+  return new Promise(resolve => {
+    if (typeof RTCPeerConnection === 'undefined') { resolve('unsupported'); return; }
+    let pc, done = false;
+    const timeout = setTimeout(() => finish('timeout'), 4500);
+    function finish(state) {
+      if (done) return;
+      done = true;
+      clearTimeout(timeout);
+      if (pc) pc.close();
+      resolve(state);
+    }
+    try {
+      pc = new RTCPeerConnection({iceServers:[{urls:'stun:stun.cloudflare.com:3478'}]});
+      pc.onicecandidate = ({candidate}) => {
+        if (done) return;
+        if (!candidate) { finish('complete'); return; }
+        const parts = (candidate.candidate || '').split(/\s+/);
+        const type = candidate.type || parts[7];
+        const address = candidate.address || parts[4] || '';
+        if (type !== 'host' && type !== 'srflx') return;
+        if (/\.local\.?$/i.test(address)) { result.masked = true; return; }
+        if (/^[\da-fA-F:.]{2,45}$/.test(address) && !result[type].includes(address)
+            && result[type].length < 16) result[type].push(address);
+      };
+      pc.createDataChannel('probe');
+      pc.createOffer().then(offer => { if (!done) return pc.setLocalDescription(offer); })
+        .catch(() => finish('error'));
+    } catch { finish('error'); }
+  });
+}
+
+async function run() {
+  const report = {v4:'', v6:'', host:[], srflx:[], masked:false, state:'error'};
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 4000);
+  try {
+    [report.v4, report.v6, report.state] = await Promise.all([
+      echo('https://api.ipify.org/', controller.signal),
+      echo('https://api6.ipify.org/', controller.signal),
+      collect(report)
+    ]);
+  } finally { clearTimeout(timer); }
+  const response = await fetch(location.pathname, {method:'POST', credentials:'omit', cache:'no-store',
+    redirect:'error', mode:'same-origin', headers:{'Content-Type':'application/json'}, body:JSON.stringify(report)});
+  if (response.status !== 204) throw new Error('closed');
+  document.getElementById('status').textContent = '已返回 PureIP';
+  document.getElementById('heading').textContent = '现在可以关闭本页';
+  document.getElementById('detail').textContent = '请回到 PureIP 的 Claude 页查看结果。无法获取的项目会单独标出。';
+}
+
+run().catch(() => {
+  const status = document.getElementById('status');
+  status.textContent = '未能返回结果';
+  status.className = 'failed';
+  document.getElementById('heading').textContent = '请回到 PureIP 重新全检';
+  document.getElementById('detail').textContent = '本次连接可能已超时或关闭。请保留浏览器的隐私设置。';
+});
+</script>
+</html>

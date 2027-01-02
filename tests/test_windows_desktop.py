@@ -13,7 +13,9 @@ from types import SimpleNamespace
 from unittest.mock import call, patch
 
 from dkly_ip import config, win_hotkey
+from dkly_ip.claude_browser import BrowserSample
 from dkly_ip.claude_check import Check, ClaudeReport, LABELS, WEB_URL
+from dkly_ip.claude_network import NetworkSample, Route
 from dkly_ip.env_check import check_environment
 from dkly_ip.reputation import _dnsbl_summary, build_reputation
 from dkly_ip.scanner import summarize_scan
@@ -33,7 +35,7 @@ def claude_report(previous=""):
     checks = {key: Check(STATUS_CLEAN, "检查完成") for key in LABELS}
     checks["web"] = Check(STATUS_CLEAN, "可连接 · 证书通过 · 25 ms")
     return ClaudeReport(checks, "Claude 入口可连接", "网络变化后请重新检查。", STATUS_CLEAN,
-                        "2026-12-01 15:04:03", "8.8.8.8")
+                        "2026-12-01 15:04:03", "8.8.8.8", country="US")
 
 
 @unittest.skipUnless(sys.platform == "win32", "需要真实 Windows 桌面")
@@ -45,6 +47,12 @@ class WindowsDesktopTests(unittest.TestCase):
         claude = patch("dkly_ip.ui.pages.claude.run_claude_check", side_effect=claude_report)
         self.check_claude = claude.start()
         self.addCleanup(claude.stop)
+        full = patch("dkly_ip.ui.pages.claude.run_network_checks", return_value=NetworkSample(
+            ipv4=Route("8.8.8.8", "US"), ipv6=Route("2606:4700:4700::1111", "US"),
+            resolvers=(Route("9.9.9.9", "US"),), profile={"ip": "8.8.8.8", "is_abuser": False},
+            tor=frozenset({"4.4.4.4"}), browser=BrowserSample("complete", ("8.8.8.8",), ("1.1.1.1",))))
+        self.check_network = full.start()
+        self.addCleanup(full.stop)
         for target in ("urllib.request.urlopen", "socket.create_connection", "socket.getaddrinfo"):
             network = patch(target, side_effect=AssertionError("Desktop tests must remain offline"))
             network.start()
@@ -291,7 +299,7 @@ class WindowsDesktopTests(unittest.TestCase):
                 ("guard", ("暂停护盾", "刷新")),
                 ("history", ("清空历史",)),
                 ("settings", ("检查更新", "恢复默认", "保存")),
-                ("claude", ("复制摘要", "重新检查", "打开 Claude", "WebRTC 自检")),
+                ("claude", ("复制摘要", "重新检查", "打开 Claude", "WebRTC 自检", "一键全检")),
             ):
                 app.switch_tab(tab_id)
                 tab = app._tabs.get(tab_id)
@@ -423,6 +431,140 @@ class WindowsDesktopTests(unittest.TestCase):
             app._copy_active_result()
             copy.assert_not_called()
             browser.assert_not_called()
+
+    def test_claude_full_check_one_click_combines_results_and_only_copies_redacted_data(self):
+        app = self.start_tab_app(scaling=2.0, geometry="580x500+20+20")
+        before = self.path.read_bytes()
+        app.open_claude()
+        page = app._tabs["claude"]
+        self.wait_for(app.root, lambda: not app._claude_running)
+        self.check_network.assert_not_called()
+        self.assertFalse(page.network_box.winfo_ismapped())
+        with patch.object(app, "_open_url") as launch, patch.object(app, "_clipboard") as copy:
+            page.full_btn.invoke()
+            self.assertEqual(str(page.open_btn.cget("state")), "disabled")
+            self.assertEqual(str(page.copy_btn.cget("state")), "disabled")
+            self.wait_for(app.root, lambda: not app._claude_running)
+            app.root.update()
+            self.assertTrue(page.network_box.winfo_ismapped())
+            self.check_network.assert_called_once()
+            self.assertEqual(Path(self.check_network.call_args.args[0]).name, "claude_network.html")
+            self.assertIn("全检", page.stamp.cget("text"))
+            self.assertIn("WebRTC", page.headline.cget("text"))
+            self.assertEqual(app._claude_report.status, STATUS_RISK)
+            for key in ("reputation", "resolver", "ipv4", "ipv6", "browser", "webrtc"):
+                self.assertEqual(page.rows[key][1].cget("text"), app._claude_report.checks[key].detail)
+            page.open_web()
+            launch.assert_not_called()
+            app._copy_active_result()
+            text = copy.call_args.args[0]
+            self.assertIn("一键全检", text)
+            self.assertIn("DNS 出口", text)
+            self.assertIn("IPv6", text)
+            self.assertNotIn("未测实际", text)
+            for ip in ("8.8.8.8", "1.1.1.1", "9.9.9.9", "2606:4700", "4.4.4.4"):
+                self.assertNotIn(ip, text)
+            self.assertEqual(app.history, [])
+            self.assertEqual(self.path.read_bytes(), before)
+            self.assertIsNone(app._egress)
+            app._claude_report.finished -= 61
+            app.switch_tab("home")
+            app.open_claude()
+            self.assertIn("过期", page.headline.cget("text"))
+            self.assertEqual(str(page.open_btn.cget("state")), "disabled")
+            self.check_network.assert_called_once()
+            page.run_btn.invoke()
+            self.wait_for(app.root, lambda: not app._claude_running)
+            self.assertFalse(page.network_box.winfo_ismapped())
+            self.assertNotIn("webrtc", app._claude_report.checks)
+            self.check_network.assert_called_once()
+
+    def test_claude_full_check_joins_pending_basic_check_and_survives_theme_change(self):
+        app = self.start_tab_app()
+        allow_basic = threading.Event()
+        self.addCleanup(allow_basic.set)
+
+        def check(previous):
+            allow_basic.wait(3)
+            return claude_report(previous)
+
+        self.check_claude.side_effect = check
+        app.open_claude()
+        page = app._tabs["claude"]
+        page.full_btn.invoke()
+        page.run_full()
+        page.run()
+        self.wait_for(app.root, lambda: app._claude_job.network is not None)
+        self.assertTrue(app._claude_running)
+        app.switch_tab("home")
+        app.cycle_theme()
+        app.open_claude()
+        new = app._tabs["claude"]
+        self.assertIsNot(page, new)
+        self.assertEqual(str(new.full_btn.cget("state")), "disabled")
+        allow_basic.set()
+        self.wait_for(app.root, lambda: not app._claude_running)
+        self.assertIn("WebRTC", new.headline.cget("text"))
+        self.check_claude.assert_called_once_with("")
+        self.check_network.assert_called_once()
+
+    def test_claude_inline_explanations_scroll_into_view_and_reset_without_new_requests(self):
+        app = self.start_tab_app(scaling=8 / 3, geometry="580x500+20+20")
+        app.open_claude()
+        page = app._tabs["claude"]
+        page.run_full()
+        self.wait_for(app.root, lambda: not app._claude_running)
+        app.root.update()
+        self.assertIn(page.stamp.cget("text"), ("全检", "全检 · 15:04:03"))
+        self.assertLessEqual(app.f_tiny.measure(page.stamp.cget("text")), page.stamp.winfo_width())
+        page.details["resolver"].invoke()
+        key, detail = page._expanded
+        self.assertEqual(key, "resolver")
+        self.assertIn("递归", detail.cget("text"))
+        self.assertEqual(page.details[key].cget("text"), "收起")
+        page.rows["webrtc"][1].event_generate("<Button-1>")
+        app.root.update()
+        self.assertFalse(detail.winfo_exists())
+        self.assertEqual(page.details["resolver"].cget("text"), "解析")
+        self.assertEqual(page._expanded[0], "webrtc")
+        self.assertIn("隐私", page._expanded[1].cget("text"))
+        offset = page.details["webrtc"].winfo_rooty() - page.canvas.winfo_rooty()
+        self.assertGreaterEqual(offset, -1)
+        self.assertLess(offset, page.canvas.winfo_height())
+        page.details["webrtc"].invoke()
+        self.assertIsNone(page._expanded)
+        page.details["ipv6"].invoke()
+        self.check_network.assert_called_once()
+        page.run_btn.invoke()
+        self.assertIsNone(page._expanded)
+        self.wait_for(app.root, lambda: not app._claude_running)
+        self.assertFalse(page.network_box.winfo_ismapped())
+        self.check_network.assert_called_once()
+
+    def test_claude_missing_browser_degrades_and_quit_signals_listener(self):
+        app = self.start_tab_app()
+        app.open_claude()
+        self.wait_for(app.root, lambda: not app._claude_running)
+        page = app._tabs["claude"]
+        self.check_network.side_effect = OSError("secret detail")
+        page.run_full()
+        self.wait_for(app.root, lambda: not app._claude_running)
+        self.assertIn("未确认", page.rows["webrtc"][1].cget("text"))
+        self.assertIn("证书通过", page.rows["web"][1].cget("text"))
+        self.assertNotIn("secret detail", app._claude_report.summary())
+        self.assertEqual(app._claude_report.status, STATUS_WARN)
+        stopped = threading.Event()
+
+        def wait_for_quit(_page, cancel):
+            if cancel.wait(3):
+                stopped.set()
+            return NetworkSample()
+
+        self.check_network.side_effect = wait_for_quit
+        page.run_full()
+        self.wait_for(app.root, lambda: app._claude_job.report is not None)
+        app.quit()
+        self.assertTrue(stopped.wait(1))
 
     def test_claude_in_flight_theme_rebuild_and_reentry_use_one_job(self):
         app = self.start_tab_app(theme="violet")
@@ -586,7 +728,8 @@ class WindowsDesktopTests(unittest.TestCase):
                 for page, text in (("diag", "复制报告"), ("scan", "开始扫描"),
                                    ("scan", "扫描剪贴板"), ("scan", "导入日志"),
                                    ("guard", "刷新"), ("history", "清空历史"), ("settings", "保存"),
-                                   ("claude", "复制摘要"), ("claude", "打开 Claude"), ("claude", "WebRTC 自检")):
+                                   ("claude", "复制摘要"), ("claude", "打开 Claude"), ("claude", "WebRTC 自检"),
+                                   ("claude", "一键全检")):
                     with self.subTest(percent=percent, page=page):
                         app.switch_tab(page)
                         app.root.update()
